@@ -49,6 +49,7 @@ type StateGenerator struct {
 	pcVariableConstraints  []Variable
 	gasConstraints         *RangeSolver[tosca.Gas]
 	gasRefundConstraints   *RangeSolver[tosca.Gas]
+	stateGasConstraints    *RangeSolver[tosca.Gas]
 	variableBindings       []variableBinding
 	selfAddressConstraints []tosca.Address
 	selfAddressBindings    []Variable
@@ -81,6 +82,7 @@ func NewStateGenerator() *StateGenerator {
 		blockContextGen:       NewBlockContextGenerator(),
 		gasConstraints:        NewRangeSolver[tosca.Gas](0, st.MaxGasUsedByCt),
 		gasRefundConstraints:  NewRangeSolver[tosca.Gas](-st.MaxGasUsedByCt, st.MaxGasUsedByCt),
+		stateGasConstraints:   NewRangeSolver[tosca.Gas](-st.MaxGasUsedByCt, st.MaxGasUsedByCt),
 		hasSelfDestructedGen:  NewSelfDestructedGenerator(),
 		transactionContextGen: NewTransactionContextGenerator(),
 	}
@@ -186,6 +188,21 @@ func (g *StateGenerator) AddGasRefundLowerBound(gas tosca.Gas) {
 // AddGasRefundUpperBound adds a constraint on the upper bound of the gas refund value.
 func (g *StateGenerator) AddGasRefundUpperBound(gas tosca.Gas) {
 	g.gasRefundConstraints.AddUpperBoundary(gas)
+}
+
+// SetStateGas adds a constraint on the State's state gas.
+func (g *StateGenerator) SetStateGas(gas tosca.Gas) {
+	g.stateGasConstraints.AddEqualityConstraint(gas)
+}
+
+// AddStateGasLowerBound adds a constraint on the lower bound of the state gas.
+func (g *StateGenerator) AddStateGasLowerBound(gas tosca.Gas) {
+	g.stateGasConstraints.AddLowerBoundary(gas)
+}
+
+// AddStateGasUpperBound adds a constraint on the upper bound of the state gas.
+func (g *StateGenerator) AddStateGasUpperBound(gas tosca.Gas) {
+	g.stateGasConstraints.AddUpperBoundary(gas)
 }
 
 // SetCodeOperation wraps CodeGenerator.SetOperation.
@@ -480,11 +497,6 @@ func (g *StateGenerator) generateWith(rnd *rand.Rand, assignment Assignment) (*s
 		return nil, err
 	}
 
-	resultCallJournal, err := g.callJournalGen.Generate(rnd)
-	if err != nil {
-		return nil, err
-	}
-
 	// Pick a random calldata
 	resultCallData := RandomBytes(rnd, st.MaxDataSize)
 
@@ -535,7 +547,12 @@ func (g *StateGenerator) generateWith(rnd *rand.Rand, assignment Assignment) (*s
 	}
 
 	// Invoke BlockContextGenerator
-	resultBlockContext, err := g.blockContextGen.Generate(assignment, rnd)
+	blockContextGen := g.blockContextGen
+	if g.stateGasConstraints.GetMin() > 0 || g.stateGasConstraints.GetMax() < 0 {
+		blockContextGen = blockContextGen.Clone()
+		blockContextGen.AddRevisionBounds(tosca.R16_Amsterdam, R99_UnknownNextRevision)
+	}
+	resultBlockContext, err := blockContextGen.Generate(assignment, rnd)
 	if err != nil {
 		return nil, err
 	}
@@ -548,6 +565,16 @@ func (g *StateGenerator) generateWith(rnd *rand.Rand, assignment Assignment) (*s
 
 	resultRevision := GetRevisionForBlock(resultBlockContext.BlockNumber)
 
+	resultStateGas, resultStateGasCharged, err := g.generateStateGas(rnd, resultRevision)
+	if err != nil {
+		return nil, err
+	}
+
+	resultCallJournal, err := g.callJournalGen.Generate(rnd, resultRevision)
+	if err != nil {
+		return nil, err
+	}
+
 	// Return data is not set as it should only be set by RETURN/REVERT opcodes.
 	result := st.NewState(resultCode)
 	result.Status = resultStatus
@@ -556,6 +583,8 @@ func (g *StateGenerator) generateWith(rnd *rand.Rand, assignment Assignment) (*s
 	result.Pc = resultPc
 	result.Gas = resultGas
 	result.GasRefund = resultGasRefund
+	result.StateGas = resultStateGas
+	result.StateGasCharged = resultStateGasCharged
 	result.Stack = resultStack
 	result.Memory = resultMemory
 	result.Storage = resultStorage
@@ -574,6 +603,28 @@ func (g *StateGenerator) generateWith(rnd *rand.Rand, assignment Assignment) (*s
 	return result, nil
 }
 
+// generateStateGas keeps the entry reservoir, StateGas + StateGasCharged,
+// non-negative.
+func (g *StateGenerator) generateStateGas(rnd *rand.Rand, revision tosca.Revision) (stateGas, charged tosca.Gas, err error) {
+	stateGasConstraints := g.stateGasConstraints.Clone()
+	chargedConstraints := NewRangeSolver[tosca.Gas](-st.MaxGasUsedByCt, st.MaxGasUsedByCt)
+	if revision < tosca.R16_Amsterdam {
+		stateGasConstraints.AddEqualityConstraint(0)
+		chargedConstraints.AddEqualityConstraint(0)
+	}
+
+	stateGas, err = stateGasConstraints.Generate(rnd)
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to resolve state gas constraints: %w", err)
+	}
+	chargedConstraints.AddLowerBoundary(-stateGas)
+	charged, err = chargedConstraints.Generate(rnd)
+	if err != nil {
+		return 0, 0, fmt.Errorf("failed to resolve state gas charge: %w", err)
+	}
+	return stateGas, charged, nil
+}
+
 // Clone creates an independent copy of the generator in its current state.
 // Future modifications are isolated from each other.
 func (g *StateGenerator) Clone() *StateGenerator {
@@ -584,6 +635,7 @@ func (g *StateGenerator) Clone() *StateGenerator {
 		pcVariableConstraints:  slices.Clone(g.pcVariableConstraints),
 		gasConstraints:         g.gasConstraints.Clone(),
 		gasRefundConstraints:   g.gasRefundConstraints.Clone(),
+		stateGasConstraints:    g.stateGasConstraints.Clone(),
 		variableBindings:       slices.Clone(g.variableBindings),
 		selfAddressConstraints: slices.Clone(g.selfAddressConstraints),
 		selfAddressBindings:    slices.Clone(g.selfAddressBindings),
@@ -610,6 +662,7 @@ func (g *StateGenerator) Restore(other *StateGenerator) {
 		g.pcVariableConstraints = slices.Clone(other.pcVariableConstraints)
 		g.gasConstraints.Restore(other.gasConstraints)
 		g.gasRefundConstraints.Restore(other.gasRefundConstraints)
+		g.stateGasConstraints.Restore(other.stateGasConstraints)
 		g.variableBindings = slices.Clone(other.variableBindings)
 		g.selfAddressConstraints = slices.Clone(other.selfAddressConstraints)
 		g.selfAddressBindings = slices.Clone(other.selfAddressBindings)
@@ -668,6 +721,7 @@ func (g *StateGenerator) String() string {
 
 	parts = append(parts, g.gasConstraints.Print("gas"))
 	parts = append(parts, g.gasRefundConstraints.Print("gasRefund"))
+	parts = append(parts, g.stateGasConstraints.Print("stateGas"))
 
 	parts = append(parts, fmt.Sprintf("code=%v", g.codeGen))
 	parts = append(parts, fmt.Sprintf("stack=%v", g.stackGen))

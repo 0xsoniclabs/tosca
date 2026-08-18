@@ -38,6 +38,7 @@ func SmtStateModel() string {
 (declare-const revision Int)
 (declare-const pc Int)
 (declare-const gas Int)
+(declare-const stateGas Int)
 (declare-const stackSize Int)
 (declare-const readOnly Bool)
 (declare-const selfAddress Int)
@@ -67,6 +68,7 @@ func SmtStateModel() string {
 (assert (forall ((a Int)) (<= 0 (balance a))))
 (assert (forall ((k Int) (v Int)) (and (<= 0 (storageStatus k v)) (<= (storageStatus k v) %d))))
 (assert (forall ((a Int)) (and (<= 0 (delegationDesignation a)) (<= (delegationDesignation a) %d))))
+(assert (=> (< revision %d) (= stateGas 0)))
 
 ; Storage statuses beyond StorageModified have a current value different from
 ; the original one, so the slot was written in this transaction and is warm.
@@ -77,6 +79,7 @@ func SmtStateModel() string {
 		st.MaxStackSize,
 		tosca.StorageModifiedRestored,
 		ColdDelegationDesignation,
+		tosca.R16_Amsterdam,
 		tosca.StorageModified,
 	)
 }

@@ -1863,14 +1863,16 @@ func createEffect(s *st.State, callKind tosca.CallKind) {
 	limit := s.Gas - s.Gas/64
 
 	res := s.CallJournal.Call(callKind, tosca.CallParameters{
-		Sender: s.CallContext.AccountAddress,
-		Value:  valueU256.Bytes32be(),
-		Gas:    limit,
-		Input:  input,
-		Salt:   saltU256.Bytes32be(),
+		Sender:   s.CallContext.AccountAddress,
+		Value:    valueU256.Bytes32be(),
+		Gas:      limit,
+		StateGas: max(0, s.StateGas),
+		Input:    input,
+		Salt:     saltU256.Bytes32be(),
 	})
 
 	s.Gas -= limit - res.GasLeft
+	absorbStateGas(s, res.StateGasCharged)
 	s.GasRefund += res.GasRefund
 
 	if !res.Success {
@@ -2708,6 +2710,7 @@ func callEffect(s *st.State, addrAccessCost tosca.Gas, op vm.OpCode) {
 		Recipient:   recipient,
 		Value:       value.Bytes32be(),
 		Gas:         endowment + stipend,
+		StateGas:    max(0, s.StateGas),
 		Input:       input,
 		CodeAddress: codeAddress,
 	})
@@ -2722,6 +2725,7 @@ func callEffect(s *st.State, addrAccessCost tosca.Gas, op vm.OpCode) {
 	}
 
 	s.Gas -= endowment + stipend - res.GasLeft // < the costs for the code execution
+	absorbStateGas(s, res.StateGasCharged)
 	s.GasRefund += res.GasRefund
 	s.LastCallReturnData = NewBytes(res.Output)
 	if res.Success {
@@ -2729,6 +2733,14 @@ func callEffect(s *st.State, addrAccessCost tosca.Gas, op vm.OpCode) {
 	} else {
 		s.Stack.Push(NewU256(0))
 	}
+}
+
+// absorbStateGas applies the net state-gas charge of a nested call that was
+// handed the whole reservoir. A net refund first repays borrowed gas.
+func absorbStateGas(s *st.State, charged tosca.Gas) {
+	s.Gas += min(max(0, -s.StateGas), max(0, -charged))
+	s.StateGas -= charged
+	s.StateGasCharged += charged
 }
 
 func sumWithOverflow[T constraints.Integer](values ...T) (T, bool) {

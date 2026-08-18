@@ -25,6 +25,8 @@ var conditionEncodings = map[string]Condition{
 	"true":                                         And(),
 	"(and (= status 0) (>= gas 3))":                And(Eq(Status(), st.Running), Ge(Gas(), 3)),
 	"(< gas (- 1))":                                Lt(Gas(), -1),
+	"(>= stateGas 5)":                              Ge(StateGas(), 5),
+	"(< stateGas (- 7))":                           Lt(StateGas(), -7),
 	"(<= stackSize 1024)":                          Le(StackSize(), 1024),
 	"(= readOnly true)":                            Eq(ReadOnly(), true),
 	"(= selfAddress 1)":                            Eq(SelfAddress(), tosca.Address{19: 1}),

@@ -423,3 +423,110 @@ func TestSpecification_OpsWithDynamicCostHandleOverflowSizes(t *testing.T) {
 		}
 	}
 }
+
+func TestAbsorbStateGas(t *testing.T) {
+	tests := map[string]struct {
+		stateGas, charged, wantStateGas, wantRepaid tosca.Gas
+	}{
+		"charge covered by reservoir": {stateGas: 100, charged: 30, wantStateGas: 70},
+		"charge borrowing gas":        {stateGas: 100, charged: 130, wantStateGas: -30},
+		"charge while borrowing":      {stateGas: -20, charged: 30, wantStateGas: -50},
+		"refund refilling reservoir":  {stateGas: 100, charged: -30, wantStateGas: 130},
+		"refund repaying borrowed":    {stateGas: -50, charged: -30, wantStateGas: -20, wantRepaid: 30},
+		"refund repaying and filling": {stateGas: -20, charged: -30, wantStateGas: 10, wantRepaid: 20},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			state := st.NewState(st.NewCode([]byte{}))
+			state.Gas = 1000
+			state.StateGas = test.stateGas
+			state.StateGasCharged = 5
+
+			absorbStateGas(state, test.charged)
+
+			if want, got := test.wantStateGas, state.StateGas; want != got {
+				t.Errorf("unexpected state gas, wanted %d, got %d", want, got)
+			}
+			if want, got := 5+test.charged, state.StateGasCharged; want != got {
+				t.Errorf("unexpected state gas charged, wanted %d, got %d", want, got)
+			}
+			if want, got := 1000+test.wantRepaid, state.Gas; want != got {
+				t.Errorf("unexpected gas, wanted %d, got %d", want, got)
+			}
+		})
+	}
+}
+
+func TestSpecification_NestedCallsForwardTheReservoirAndAbsorbTheCharge(t *testing.T) {
+	ops := []vm.OpCode{vm.CALL, vm.CALLCODE, vm.DELEGATECALL, vm.STATICCALL, vm.CREATE, vm.CREATE2}
+	allRules := getAllRules()
+	rnd := rand.New(0)
+
+	for _, op := range ops {
+		for _, stateGas := range []tosca.Gas{-100, 1000} {
+			for _, charged := range []tosca.Gas{-300, 300} {
+				t.Run(fmt.Sprintf("%v/stateGas=%d/charged=%d", op, stateGas, charged), func(t *testing.T) {
+					condition := rlz.And(
+						rlz.IsRevision(tosca.R16_Amsterdam),
+						rlz.Eq(rlz.Status(), st.Running),
+						rlz.Eq(rlz.Op(rlz.Pc()), op),
+						rlz.Eq(rlz.ReadOnly(), false),
+					)
+					for i := range 7 {
+						param := common.NewU256(0)
+						if i == 0 && op != vm.CREATE && op != vm.CREATE2 {
+							param = common.NewU256(10_000) // < the gas forwarded by a call
+						}
+						condition = rlz.And(condition, rlz.Eq(rlz.Param(i), param))
+					}
+					generator := gen.NewStateGenerator()
+					condition.Restrict(generator)
+					state, err := generator.Generate(rnd)
+					if err != nil {
+						t.Fatalf("failed to generate a constrained state: %v", err)
+					}
+					defer state.Release()
+					state.Gas = 100_000
+					state.StateGas = stateGas
+					state.StateGasCharged = 500
+					state.CallJournal.Future = []st.FutureCall{{
+						Success:         true,
+						GasCosts:        1000,
+						StateGasCharged: charged,
+					}}
+
+					matched := false
+					for _, rule := range allRules {
+						match, err := rule.Condition.Check(state)
+						if err != nil {
+							t.Fatalf("failed to check rule condition for %v: %v", rule.Name, err)
+						}
+						if !match {
+							continue
+						}
+						matched = true
+						result := state.Clone()
+						defer result.Release()
+						rule.Effect.Apply(result)
+
+						if len(result.CallJournal.Past) != 1 {
+							t.Fatalf("rule %v made no call", rule.Name)
+						}
+						if want, got := max(0, stateGas), result.CallJournal.Past[0].StateGas; want != got {
+							t.Errorf("rule %v forwarded a reservoir of %d, wanted %d", rule.Name, got, want)
+						}
+						if want, got := stateGas-charged, result.StateGas; want != got {
+							t.Errorf("rule %v left state gas %d, wanted %d", rule.Name, got, want)
+						}
+						if want, got := 500+charged, result.StateGasCharged; want != got {
+							t.Errorf("rule %v left state gas charged %d, wanted %d", rule.Name, got, want)
+						}
+					}
+					if !matched {
+						t.Fatalf("no rule matches the generated state")
+					}
+				})
+			}
+		}
+	}
+}

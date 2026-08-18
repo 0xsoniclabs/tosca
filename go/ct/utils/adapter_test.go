@@ -36,6 +36,14 @@ func TestAdapter_ParameterConversion(t *testing.T) {
 			func(s *st.State) { s.Gas = 12 },
 			func(p tosca.Parameters) (any, any) { return tosca.Gas(12), p.Gas },
 		},
+		"state-gas": {
+			func(s *st.State) { s.StateGas = 12 },
+			func(p tosca.Parameters) (any, any) { return tosca.Gas(12), p.StateGas },
+		},
+		"borrowed-state-gas": {
+			func(s *st.State) { s.StateGas = -12 },
+			func(p tosca.Parameters) (any, any) { return tosca.Gas(0), p.StateGas },
+		},
 		"code": {
 			func(s *st.State) { s.Code = st.NewCode(tosca.Code{1, 2, 3}) },
 			func(p tosca.Parameters) (any, any) { return tosca.Code{1, 2, 3}, p.Code },

@@ -34,6 +34,8 @@ func getNewFilledState() *State {
 	s.Pc = 3
 	s.Gas = 42
 	s.GasRefund = 63
+	s.StateGas = -64
+	s.StateGasCharged = 65
 	s.Stack.Push(NewU256(42))
 	s.Memory.Write([]byte{1, 2, 3}, 31)
 	s.Storage = NewStorageBuilder().
@@ -96,6 +98,16 @@ func getTestChanges() map[string]testStruct {
 			state.GasRefund = 15
 		},
 			"Different gas refund",
+		},
+		"state_gas": {func(state *State) {
+			state.StateGas = 16
+		},
+			"Different state gas",
+		},
+		"state_gas_charged": {func(state *State) {
+			state.StateGasCharged = 17
+		},
+			"Different state gas charged",
 		},
 		"code": {func(state *State) {
 			state.Code = NewCode([]byte{byte(vm.ADD)})
@@ -557,6 +569,8 @@ func TestState_DiffMismatch(t *testing.T) {
 	s1.Pc = 0
 	s1.Gas = 7
 	s1.GasRefund = 8
+	s1.StateGas = 10
+	s1.StateGasCharged = 11
 	s1.Stack.Push(NewU256(42))
 	s1.Memory.Write([]byte{1, 2, 3}, 31)
 	s1.Storage.MarkWarm(NewU256(42))
@@ -577,6 +591,8 @@ func TestState_DiffMismatch(t *testing.T) {
 	s2.Pc = 3
 	s2.Gas = 42
 	s2.GasRefund = 9
+	s2.StateGas = 13
+	s2.StateGasCharged = 14
 	s2.Stack.Push(NewU256(16))
 	s2.Memory.Write([]byte{1, 2, 4}, 31)
 	s2.Storage.MarkCold(NewU256(42))
@@ -598,6 +614,8 @@ func TestState_DiffMismatch(t *testing.T) {
 		"Different pc",
 		"Different gas",
 		"Different gas refund",
+		"Different state gas:",
+		"Different state gas charged",
 		"Different code",
 		"Different stack",
 		"Different memory value",
@@ -747,6 +765,14 @@ func TestState_EqualityConsidersRelevantFieldsDependingOnStatus(t *testing.T) {
 		},
 		"gas_refund": {
 			modify:      func(s *State) { s.GasRefund++ },
+			relevantFor: allButFailed,
+		},
+		"state_gas": {
+			modify:      func(s *State) { s.StateGas++ },
+			relevantFor: allButFailed,
+		},
+		"state_gas_charged": {
+			modify:      func(s *State) { s.StateGasCharged++ },
 			relevantFor: allButFailed,
 		},
 		"code": {

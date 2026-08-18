@@ -143,6 +143,8 @@ type State struct {
 	Pc                    uint16
 	Gas                   tosca.Gas
 	GasRefund             tosca.Gas
+	StateGas              tosca.Gas // < the state-gas reservoir, or if negative, the Gas borrowed for state-gas charges
+	StateGasCharged       tosca.Gas // < net, so it may be negative
 	Code                  *Code
 	Stack                 *Stack
 	Memory                *Memory
@@ -199,6 +201,8 @@ func (s *State) Clone() *State {
 	clone.Pc = s.Pc
 	clone.Gas = s.Gas
 	clone.GasRefund = s.GasRefund
+	clone.StateGas = s.StateGas
+	clone.StateGasCharged = s.StateGasCharged
 	clone.Stack = s.Stack.Clone()
 	clone.Memory = s.Memory.Clone()
 	clone.Storage = s.Storage.Clone()
@@ -240,6 +244,8 @@ func (s *State) Eq(other *State) bool {
 		s.ReadOnly == other.ReadOnly &&
 		s.Gas == other.Gas &&
 		s.GasRefund == other.GasRefund &&
+		s.StateGas == other.StateGas &&
+		s.StateGasCharged == other.StateGasCharged &&
 		s.CallContext == other.CallContext &&
 		s.CallJournal.Equal(other.CallJournal) &&
 		s.BlockContext == other.BlockContext &&
@@ -297,6 +303,7 @@ func (s *State) String() string {
 	}
 	write("\tGas: %d\n", s.Gas)
 	write("\tGas refund: %d\n", s.GasRefund)
+	write("\tState gas: %d (charged: %d)\n", s.StateGas, s.StateGasCharged)
 	if len(s.Code.code) > dataCutoffLength {
 		write("\tCode: %x... (size: %d)\n", s.Code.code[:dataCutoffLength], len(s.Code.code))
 	} else {
@@ -348,6 +355,7 @@ func (s *State) String() string {
 		write("\t\t\tInput:     %v\n", cur.Input)
 		write("\t\t\tValue:     %v\n", cur.Value)
 		write("\t\t\tGas:       %v\n", cur.Gas)
+		write("\t\t\tStateGas:  %v\n", cur.StateGas)
 	}
 
 	write("\tFuture Calls:\n")
@@ -356,6 +364,7 @@ func (s *State) String() string {
 		write("\t\t\tSuccess:  %t\n", cur.Success)
 		write("\t\t\tOutput:   %v\n", cur.Output)
 		write("\t\t\tGasCosts: %v\n", cur.GasCosts)
+		write("\t\t\tStateGasCharged: %v\n", cur.StateGasCharged)
 	}
 
 	for entryId, entry := range s.Logs.Entries {
@@ -426,6 +435,14 @@ func (s *State) Diff(o *State) []string {
 
 	if s.GasRefund != o.GasRefund {
 		res = append(res, fmt.Sprintf("Different gas refund: %v vs %v", s.GasRefund, o.GasRefund))
+	}
+
+	if s.StateGas != o.StateGas {
+		res = append(res, fmt.Sprintf("Different state gas: %v vs %v (diff: %d)", s.StateGas, o.StateGas, o.StateGas-s.StateGas))
+	}
+
+	if s.StateGasCharged != o.StateGasCharged {
+		res = append(res, fmt.Sprintf("Different state gas charged: %v vs %v (diff: %d)", s.StateGasCharged, o.StateGasCharged, o.StateGasCharged-s.StateGasCharged))
 	}
 
 	if !s.Code.Eq(o.Code) {

@@ -40,6 +40,7 @@ func (j *CallJournal) Call(kind tosca.CallKind, parameter tosca.CallParameters) 
 		Input:       NewBytes(parameter.Input),
 		Value:       parameter.Value,
 		Gas:         parameter.Gas,
+		StateGas:    parameter.StateGas,
 		CodeAddress: parameter.CodeAddress,
 	})
 
@@ -57,12 +58,17 @@ func (j *CallJournal) Call(kind tosca.CallKind, parameter tosca.CallParameters) 
 		gasLeft -= result.GasCosts
 	}
 
+	// The part of the charge the reservoir does not cover is paid from the
+	// consumed gas, so it cannot exceed it.
+	stateGasCharged := min(result.StateGasCharged, parameter.StateGas+parameter.Gas-gasLeft)
+
 	return tosca.CallResult{
-		Success:        result.Success,
-		Output:         result.Output.ToBytes(),
-		GasLeft:        gasLeft,
-		GasRefund:      result.GasRefund,
-		CreatedAddress: result.CreatedAccount,
+		Success:         result.Success,
+		Output:          result.Output.ToBytes(),
+		GasLeft:         gasLeft,
+		GasRefund:       result.GasRefund,
+		CreatedAddress:  result.CreatedAccount,
+		StateGasCharged: stateGasCharged,
 	}
 }
 
@@ -125,6 +131,7 @@ type PastCall struct {
 	Input       Bytes
 	Value       tosca.Value
 	Gas         tosca.Gas
+	StateGas    tosca.Gas
 	CodeAddress tosca.Address
 }
 
@@ -152,6 +159,9 @@ func (c *PastCall) Diff(other *PastCall) []string {
 	if have, got := c.Gas, other.Gas; have != got {
 		res = append(res, fmt.Sprintf("different gas: %v vs %v (diff: %d)", have, got, got-have))
 	}
+	if have, got := c.StateGas, other.StateGas; have != got {
+		res = append(res, fmt.Sprintf("different state gas: %v vs %v (diff: %d)", have, got, got-have))
+	}
 	if have, got := c.CodeAddress, other.CodeAddress; have != got {
 		res = append(res, fmt.Sprintf("different code address: %v vs %v", have, got))
 	}
@@ -159,11 +169,12 @@ func (c *PastCall) Diff(other *PastCall) []string {
 }
 
 type FutureCall struct {
-	Success        bool
-	Output         Bytes
-	GasCosts       tosca.Gas
-	GasRefund      tosca.Gas
-	CreatedAccount tosca.Address
+	Success         bool
+	Output          Bytes
+	GasCosts        tosca.Gas
+	GasRefund       tosca.Gas
+	StateGasCharged tosca.Gas // < see tosca.CallResult.StateGasCharged
+	CreatedAccount  tosca.Address
 }
 
 func (c *FutureCall) Equal(other *FutureCall) bool {
@@ -183,6 +194,9 @@ func (c *FutureCall) Diff(other *FutureCall) []string {
 	}
 	if have, got := c.GasRefund, other.GasRefund; have != got {
 		res = append(res, fmt.Sprintf("different refund: %v vs %v", have, got))
+	}
+	if have, got := c.StateGasCharged, other.StateGasCharged; have != got {
+		res = append(res, fmt.Sprintf("different state gas charged: %v vs %v", have, got))
 	}
 	if have, got := c.CreatedAccount, other.CreatedAccount; have != got {
 		res = append(res, fmt.Sprintf("different created account: %v vs %v", have, got))

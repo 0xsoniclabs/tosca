@@ -343,9 +343,15 @@ func (stackSizeDomain) SamplesForAll(as []int) []int {
 }
 
 ////////////////////////////////////////////////////////////
-// Gas with upper bound
+// Gas bounded by st.MaxGasUsedByCt
 
-type gasDomain struct{}
+// gasDomain covers the gas values from lowerBound to st.MaxGasUsedByCt.
+type gasDomain struct {
+	lowerBound tosca.Gas
+}
+
+// signedGasDomain also covers negative gas values, e.g. borrowed gas.
+var signedGasDomain = gasDomain{lowerBound: -st.MaxGasUsedByCt}
 
 func (gasDomain) Equal(a tosca.Gas, b tosca.Gas) bool     { return a == b }
 func (gasDomain) Less(a tosca.Gas, b tosca.Gas) bool      { return a < b }
@@ -357,8 +363,8 @@ func (d gasDomain) Samples(a tosca.Gas) []tosca.Gas {
 	return d.SamplesForAll([]tosca.Gas{a})
 }
 
-func (gasDomain) SamplesForAll(as []tosca.Gas) []tosca.Gas {
-	res := []tosca.Gas{0, 200, st.MaxGasUsedByCt}
+func (d gasDomain) SamplesForAll(as []tosca.Gas) []tosca.Gas {
+	res := []tosca.Gas{d.lowerBound, -200, 0, 200, st.MaxGasUsedByCt}
 
 	// Test every element off by one.
 	for _, a := range as {
@@ -368,9 +374,7 @@ func (gasDomain) SamplesForAll(as []tosca.Gas) []tosca.Gas {
 	}
 
 	for i, a := range res {
-		if a > st.MaxGasUsedByCt {
-			res[i] = st.MaxGasUsedByCt
-		}
+		res[i] = min(max(a, d.lowerBound), st.MaxGasUsedByCt)
 	}
 	res = removeDuplicatesGeneric[tosca.Gas](res)
 
