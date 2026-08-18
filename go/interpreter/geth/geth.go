@@ -36,7 +36,7 @@ type gethVm struct{}
 
 // Defines the newest supported revision for this interpreter implementation.
 // Amsterdam is excluded because the CT specification does not model it yet:
-// it does not price state access per EIP-8038.
+// it lacks the transfer log EIP-7708 has SELFDESTRUCT emit.
 const newestSupportedRevision = tosca.R15_Osaka
 
 func (m *gethVm) Run(parameters tosca.Parameters) (tosca.Result, error) {
