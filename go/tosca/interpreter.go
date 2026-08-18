@@ -60,6 +60,7 @@ type BlockParameters struct {
 	PrevRandao  Hash
 	BaseFee     Value
 	BlobBaseFee Value
+	SlotNumber  uint64
 	Revision    Revision
 }
 
