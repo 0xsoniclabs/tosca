@@ -34,23 +34,34 @@ func init() {
 
 type gethVm struct{}
 
-// Defines the newest supported revision for this interpreter implementation
+// Defines the newest supported revision for this interpreter implementation.
+// Amsterdam lacks EIP-8024 and EIP-7843, and the CT specification does not
+// price state access per EIP-8038 yet.
 const newestSupportedRevision = tosca.R15_Osaka
 
 func (m *gethVm) Run(parameters tosca.Parameters) (tosca.Result, error) {
 	if parameters.Revision > newestSupportedRevision {
 		return tosca.Result{}, &tosca.ErrUnsupportedRevision{Revision: parameters.Revision}
 	}
+	return run(parameters)
+}
+
+// run is Run without the revision check, so tests can cover newer revisions.
+func run(parameters tosca.Parameters) (tosca.Result, error) {
 	evm, contract, stateDb := createGethInterpreterContext(parameters)
 	defer evm.Release()
 
 	output, err := evm.Run(contract, parameters.Input, false)
 
+	// The exit form refunds the state gas of a failed frame.
+	exit := contract.Gas.Exit(err)
+
 	result := tosca.Result{
-		Output:    output,
-		GasLeft:   tosca.Gas(contract.Gas.ExecutionGas),
-		GasRefund: tosca.Gas(stateDb.GetRefund()),
-		Success:   true,
+		Output:          output,
+		GasLeft:         tosca.Gas(exit.ExecutionGas),
+		GasRefund:       tosca.Gas(stateDb.GetRefund()),
+		StateGasCharged: tosca.Gas(exit.UsedStateGas),
+		Success:         true,
 	}
 
 	// If no error is reported, the execution ended with a STOP, RETURN, or SUICIDE.
@@ -159,15 +170,16 @@ func createGethInterpreterContext(parameters tosca.Parameters) (*geth.EVM, *geth
 
 	// Create empty block context based on block number
 	blockCtx := geth.BlockContext{
-		BlockNumber: currentBlock(parameters.Revision),
-		Time:        uint64(parameters.Timestamp),
-		Difficulty:  big.NewInt(1),
-		GasLimit:    uint64(parameters.GasLimit),
-		GetHash:     getHash,
-		BaseFee:     new(big.Int).SetBytes(parameters.BaseFee[:]),
-		BlobBaseFee: new(big.Int).SetBytes(parameters.BlobBaseFee[:]),
-		Transfer:    transferFunc,
-		CanTransfer: canTransferFunc,
+		BlockNumber:      currentBlock(parameters.Revision),
+		Time:             uint64(parameters.Timestamp),
+		Difficulty:       big.NewInt(1),
+		GasLimit:         uint64(parameters.GasLimit),
+		GetHash:          getHash,
+		BaseFee:          new(big.Int).SetBytes(parameters.BaseFee[:]),
+		BlobBaseFee:      new(big.Int).SetBytes(parameters.BlobBaseFee[:]),
+		Transfer:         transferFunc,
+		CanTransfer:      canTransferFunc,
+		CostPerStateByte: params.CostPerStateByte,
 	}
 
 	if parameters.Revision >= tosca.R11_Paris {
@@ -200,9 +212,7 @@ func createGethInterpreterContext(parameters tosca.Parameters) (*geth.EVM, *geth
 
 	value := parameters.Value.ToUint256()
 	addr := common.Address(parameters.Recipient)
-	// Tosca does not model the state-gas dimension introduced by EIP-8037, so the
-	// full budget is provided as regular gas and the state reservoir is left empty.
-	gas := geth.NewGasBudget(uint64(parameters.Gas), 0)
+	gas := geth.NewGasBudget(uint64(parameters.Gas), uint64(parameters.StateGas))
 	contract := geth.NewContract(common.Address(parameters.Sender), addr, value, gas, nil)
 	contract.Code = parameters.Code
 	contract.CodeHash = crypto.Keccak256Hash(parameters.Code)
