@@ -117,6 +117,62 @@ func (c *conjunction) ToSmt() string {
 }
 
 ////////////////////////////////////////////////////////////
+// Disjunction
+
+type disjunction struct {
+	conditions []Condition
+}
+
+func Or(conditions ...Condition) Condition {
+	if len(conditions) == 0 {
+		panic("a disjunction needs at least one condition")
+	}
+	if len(conditions) == 1 {
+		return conditions[0]
+	}
+	return &disjunction{conditions: conditions}
+}
+
+// Check holds if any condition holds. A condition failing to evaluate does not
+// hold, like its guarded SMT encoding, so the others still decide.
+func (c *disjunction) Check(s *st.State) (bool, error) {
+	for _, cur := range c.conditions {
+		if r, err := cur.Check(s); err == nil && r {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (c *disjunction) Restrict(generator *gen.StateGenerator) {
+	c.conditions[0].Restrict(generator)
+}
+
+func (c *disjunction) GetTestValues() []TestValue {
+	res := []TestValue{}
+	for _, cur := range c.conditions {
+		res = append(res, cur.GetTestValues()...)
+	}
+	return res
+}
+
+func (c *disjunction) String() string {
+	parts := make([]string, len(c.conditions))
+	for i, cur := range c.conditions {
+		parts[i] = cur.String()
+	}
+	return "(" + strings.Join(parts, " ∨ ") + ")"
+}
+
+func (c *disjunction) ToSmt() string {
+	terms := make([]string, len(c.conditions))
+	for i, cur := range c.conditions {
+		terms[i] = cur.ToSmt()
+	}
+	return fmt.Sprintf("(or %s)", strings.Join(terms, " "))
+}
+
+////////////////////////////////////////////////////////////
 // Equal
 
 type eq[T any] struct {

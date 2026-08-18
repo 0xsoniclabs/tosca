@@ -42,14 +42,15 @@ var Spec = func() Specification {
 // instruction holds the basic information for the 4 basic rules
 // these are not enough gas, stack overflow, stack underflow, and a regular behavior case
 type instruction struct {
-	op         vm.OpCode
-	staticGas  tosca.Gas
-	pops       int
-	pushes     int
-	conditions []Condition // conditions for the regular case
-	parameters []Parameter // parameters for the regular case
-	effect     Effect      // effect for the regular case
-	name       string
+	op            vm.OpCode
+	staticGas     tosca.Gas
+	pops          int
+	maxStackReach int // the deepest stack element the effect may reach, if an immediate operand decides it
+	pushes        int
+	conditions    []Condition // conditions for the regular case
+	parameters    []Parameter // parameters for the regular case
+	effect        Effect      // effect for the regular case
+	name          string
 }
 
 ////////////////////////////////////////////////////////////
@@ -992,6 +993,24 @@ func getAllRules() []Rule {
 	for i := 1; i <= 16; i++ {
 		rules = append(rules, swapOp(i)...)
 	}
+
+	// --- Stack DUPN ---
+
+	rules = append(rules, dupNOp()...)
+	rules = append(rules, invalidImmediateOp(vm.DUPN, 91, 127)...)
+	rules = append(rules, unavailableOp(vm.DUPN, tosca.R07_Istanbul, tosca.R15_Osaka)...)
+
+	// --- Stack SWAPN ---
+
+	rules = append(rules, swapNOp()...)
+	rules = append(rules, invalidImmediateOp(vm.SWAPN, 91, 127)...)
+	rules = append(rules, unavailableOp(vm.SWAPN, tosca.R07_Istanbul, tosca.R15_Osaka)...)
+
+	// --- Stack EXCHANGE ---
+
+	rules = append(rules, exchangeOp()...)
+	rules = append(rules, invalidImmediateOp(vm.EXCHANGE, 82, 127)...)
+	rules = append(rules, unavailableOp(vm.EXCHANGE, tosca.R07_Istanbul, tosca.R15_Osaka)...)
 
 	// --- LOG ---
 
@@ -2023,6 +2042,138 @@ func swapOp(n int) []Rule {
 	})
 }
 
+// DUPN, SWAPN and EXCHANGE read their immediate operand like PUSH reads its
+// data, in the effect, so one rule set covers all valid operands. pops is the
+// fewest stack elements any valid operand needs and maxStackReach the deepest
+// element one reaches, the effect fails if the operand at hand reaches below the
+// stack.
+func dupNOp() []Rule {
+	return rulesFor(instruction{
+		op:            vm.DUPN,
+		staticGas:     3,
+		pops:          17,
+		maxStackReach: 235,
+		pushes:        18,
+		conditions: []Condition{
+			RevisionBounds(tosca.R16_Amsterdam, NewestSupportedRevision),
+			Or(Le(Immediate(), 90), Ge(Immediate(), 128)),
+		},
+		effect: Change(func(s *st.State) {
+			n := decodeSingleImmediate(s.Code.GetByte(int(s.Pc)))
+			if s.Stack.Size() < n {
+				s.Status = st.Failed
+				return
+			}
+			s.Stack.Push(s.Stack.Get(n - 1))
+			s.Pc++
+		}),
+	})
+}
+
+func swapNOp() []Rule {
+	return rulesFor(instruction{
+		op:            vm.SWAPN,
+		staticGas:     3,
+		pops:          18,
+		maxStackReach: 236,
+		pushes:        18,
+		conditions: []Condition{
+			RevisionBounds(tosca.R16_Amsterdam, NewestSupportedRevision),
+			Or(Le(Immediate(), 90), Ge(Immediate(), 128)),
+		},
+		effect: Change(func(s *st.State) {
+			n := decodeSingleImmediate(s.Code.GetByte(int(s.Pc)))
+			if s.Stack.Size() < n+1 {
+				s.Status = st.Failed
+				return
+			}
+			a := s.Stack.Get(0)
+			b := s.Stack.Get(n)
+			s.Stack.Set(0, b)
+			s.Stack.Set(n, a)
+			s.Pc++
+		}),
+	})
+}
+
+func exchangeOp() []Rule {
+	return rulesFor(instruction{
+		op:            vm.EXCHANGE,
+		staticGas:     3,
+		pops:          3,
+		maxStackReach: 30,
+		pushes:        3,
+		conditions: []Condition{
+			RevisionBounds(tosca.R16_Amsterdam, NewestSupportedRevision),
+			Or(Le(Immediate(), 81), Ge(Immediate(), 128)),
+		},
+		effect: Change(func(s *st.State) {
+			n, m := decodePairImmediate(s.Code.GetByte(int(s.Pc)))
+			if s.Stack.Size() < m+1 {
+				s.Status = st.Failed
+				return
+			}
+			a := s.Stack.Get(n)
+			b := s.Stack.Get(m)
+			s.Stack.Set(n, b)
+			s.Stack.Set(m, a)
+			s.Pc++
+		}),
+	})
+}
+
+// decodeSingleImmediate decodes an operand of DUPN or SWAPN outside [91, 127]
+// into the stack depth it addresses, a value in [17, 235].
+func decodeSingleImmediate(x byte) int {
+	return (int(x) + 145) % 256
+}
+
+// decodePairImmediate decodes an operand of EXCHANGE outside [82, 127] into the
+// pair of stack positions it addresses, with 1 <= n < m and n+m <= 30.
+func decodePairImmediate(x byte) (n int, m int) {
+	// The XOR moves the excluded byte range out of the 210 encodable positions
+	// of a 16x16 grid, of which the upper triangle holds the pairs with m <= 16
+	// and the lower triangle the pairs with m > 16.
+	q, r := int(x^143)/16, int(x^143)%16
+	if q < r {
+		return q + 1, r + 1
+	}
+	return r + 1, 29 - q
+}
+
+// invalidImmediateOp fails the instruction for operands in [first, last],
+// regardless of the stack.
+func invalidImmediateOp(op vm.OpCode, first, last byte) []Rule {
+	return []Rule{{
+		Name: fmt.Sprintf("%v_with_invalid_immediate", strings.ToLower(op.String())),
+		Condition: And(
+			RevisionBounds(tosca.R16_Amsterdam, NewestSupportedRevision),
+			Eq(Status(), st.Running),
+			Eq(Op(Pc()), op),
+			IsCode(Pc()),
+			Ge(Immediate(), first),
+			Le(Immediate(), last),
+		),
+		Effect: FailEffect(),
+	}}
+}
+
+// unavailableOp produces the rule for an instruction that is not part of the
+// instruction set of the given revisions, and thus fails independently of the
+// rest of the state.
+func unavailableOp(op vm.OpCode, first, last tosca.Revision) []Rule {
+	return []Rule{{
+		Name: fmt.Sprintf("%v_invalid_revision", strings.ToLower(op.String())),
+		Condition: And(
+			RevisionBounds(first, last),
+			Eq(Status(), st.Running),
+			Eq(Op(Pc()), op),
+			IsCode(Pc()),
+		),
+		Effect: FailEffect(),
+	}}
+}
+
 func extCodeCopyEffect(s *st.State, markWarm bool) {
 	address := NewAddress(s.Stack.Pop())
 	destOffsetU256 := s.Stack.Pop()
@@ -2404,11 +2555,17 @@ func rulesFor(i instruction) []Rule {
 	if i.pushes > i.pops {
 		res = append(res, notEnoughSpace(i)...)
 	}
+	// Equivalent to StackSize() >= pops, but tests every depth up to
+	// maxStackReach at its bound.
+	stackLowerBounds := []Condition{}
+	for n := i.pops; n <= max(i.pops, i.maxStackReach); n++ {
+		stackLowerBounds = append(stackLowerBounds, Ge(StackSize(), n))
+	}
 	localConditions := append(i.conditions,
 		Eq(Status(), st.Running),
 		Eq(Op(Pc()), i.op),
 		Ge(Gas(), i.staticGas),
-		Ge(StackSize(), i.pops),
+		Or(stackLowerBounds...),
 		Le(StackSize(), st.MaxStackSize-(max(i.pushes-i.pops, 0))),
 	)
 

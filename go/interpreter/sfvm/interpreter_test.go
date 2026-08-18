@@ -695,6 +695,10 @@ func isExecutable(op vm.OpCode) bool {
 	if slices.Contains([]vm.OpCode{vm.INVALID}, op) {
 		return false
 	}
+	// Not implemented yet.
+	if slices.Contains([]vm.OpCode{vm.DUPN, vm.SWAPN, vm.EXCHANGE}, op) {
+		return false
+	}
 	return !_isUndefinedOpCodeRegex.MatchString(op.String())
 }
 

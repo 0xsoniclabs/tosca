@@ -40,9 +40,20 @@ type constOpConstraint struct {
 	op  vm.OpCode
 }
 
+// varOpConstraint fixes an operation at a constant offset behind the position
+// a variable is bound to. Constraints sharing a variable are placed as one
+// group, which is how instructions with immediate operands are modelled.
 type varOpConstraint struct {
 	variable Variable
+	offset   int
 	op       vm.OpCode
+}
+
+func (c varOpConstraint) String() string {
+	if c.offset == 0 {
+		return fmt.Sprintf("op[%v]=%v", c.variable, c.op)
+	}
+	return fmt.Sprintf("op[%v%+d]=%v", c.variable, c.offset, c.op)
 }
 
 type varIsCodeConstraint struct {
@@ -62,9 +73,10 @@ func (g *CodeGenerator) SetOperation(pos int, op vm.OpCode) {
 	g.constOps = append(g.constOps, constOpConstraint{pos: pos, op: op})
 }
 
-// AddOperation adds a constraint placing an operation at a variable position.
-func (g *CodeGenerator) AddOperation(v Variable, op vm.OpCode) {
-	g.varOps = append(g.varOps, varOpConstraint{variable: v, op: op})
+// AddOperation adds a constraint placing an operation at the given offset
+// behind a variable position.
+func (g *CodeGenerator) AddOperation(v Variable, offset int, op vm.OpCode) {
+	g.varOps = append(g.varOps, varOpConstraint{variable: v, offset: offset, op: op})
 }
 
 // AddIsCode adds a constraint such that the generator will produce a code
@@ -93,7 +105,7 @@ func (g *CodeGenerator) Generate(assignment Assignment, rnd *rand.Rand) (*st.Cod
 			if !value.IsUint64() || value.Uint64() > st.MaxCodeSize {
 				return nil, fmt.Errorf("%w: unable to constrain code at position %v", ErrUnsatisfiable, value)
 			}
-			ops = append(ops, constOpConstraint{pos: int(value.Uint64()), op: cur.op})
+			ops = append(ops, constOpConstraint{pos: int(value.Uint64()) + cur.offset, op: cur.op})
 		} else {
 			varOps = append(varOps, cur)
 		}
@@ -102,19 +114,13 @@ func (g *CodeGenerator) Generate(assignment Assignment, rnd *rand.Rand) (*st.Cod
 	// Pick a random size that is large enough for all const constraints.
 	minSize := 0
 	for _, constraint := range ops {
-		if constraint.pos > minSize {
-			minSize = constraint.pos + 1
-		}
+		minSize = max(minSize, constraint.pos+1)
 	}
 
 	// Make extra space for worst-case size requirements of variable operation
 	// constraints.
 	for _, constraint := range varOps {
-		size := 1
-		if vm.PUSH1 <= constraint.op && constraint.op <= vm.PUSH32 {
-			size += int(constraint.op - vm.PUSH1 + 1)
-		}
-		minSize += size
+		minSize += constraint.offset + constraint.op.Width()
 	}
 
 	// Make enough space to host all the different opCodes used in condition.
@@ -260,23 +266,32 @@ func (g *CodeGenerator) Restore(other *CodeGenerator) {
 func (g *CodeGenerator) String() string {
 	var parts []string
 
-	sort.Slice(g.constOps, func(i, j int) bool { return g.constOps[i].pos < g.constOps[j].pos })
-	for _, op := range g.constOps {
+	constOps := slices.Clone(g.constOps)
+	sort.Slice(constOps, func(i, j int) bool { return constOps[i].pos < constOps[j].pos })
+	for _, op := range constOps {
 		parts = append(parts, fmt.Sprintf("op[%v]=%v", op.pos, op.op))
 	}
 
-	sort.Slice(g.varOps, func(i, j int) bool { return g.varOps[i].variable < g.varOps[j].variable })
-	for _, op := range g.varOps {
-		parts = append(parts, fmt.Sprintf("op[%v]=%v", op.variable, op.op))
+	varOps := slices.Clone(g.varOps)
+	sort.Slice(varOps, func(i, j int) bool {
+		if varOps[i].variable != varOps[j].variable {
+			return varOps[i].variable < varOps[j].variable
+		}
+		return varOps[i].offset < varOps[j].offset
+	})
+	for _, op := range varOps {
+		parts = append(parts, op.String())
 	}
 
-	sort.Slice(g.varIsCodeConstraints, func(i, j int) bool { return g.varIsCodeConstraints[i].variable < g.varIsCodeConstraints[j].variable })
-	for _, con := range g.varIsCodeConstraints {
+	isCode := slices.Clone(g.varIsCodeConstraints)
+	sort.Slice(isCode, func(i, j int) bool { return isCode[i].variable < isCode[j].variable })
+	for _, con := range isCode {
 		parts = append(parts, fmt.Sprintf("isCode[%v]", con.variable))
 	}
 
-	sort.Slice(g.varIsDataConstraints, func(i, j int) bool { return g.varIsDataConstraints[i].variable < g.varIsDataConstraints[j].variable })
-	for _, con := range g.varIsDataConstraints {
+	isData := slices.Clone(g.varIsDataConstraints)
+	sort.Slice(isData, func(i, j int) bool { return isData[i].variable < isData[j].variable })
+	for _, con := range isData {
 		parts = append(parts, fmt.Sprintf("isData[%v]", con.variable))
 	}
 
@@ -391,19 +406,24 @@ func (s *varCodeConstraintSolver) assign(v Variable, pos int) {
 }
 
 func (s *varCodeConstraintSolver) solveVarOps(varOps []varOpConstraint) error {
-	boundVariables := make(map[Variable]vm.OpCode)
-	for _, cur := range varOps {
-		if op, found := boundVariables[cur.variable]; found {
-			if op != cur.op {
-				return fmt.Errorf("%w, unable to satisfy conflicting constraint for op[%v]=%v and op[%v]=%v", ErrUnsatisfiable, cur.variable, op, cur.variable, cur.op)
-			}
-			continue
+	groups, order, err := groupVarOpsByVariable(varOps)
+	if err != nil {
+		return err
+	}
+
+	for _, variable := range order {
+		group := groups[variable]
+		if group[0].offset != 0 {
+			// Without an operation at the variable's position, the isCode and
+			// isData solvers would move the variable away from its group.
+			randomOps := vm.ValidOpCodesNoPush()
+			anchor := varOpConstraint{variable: variable, op: randomOps[s.rnd.Intn(len(randomOps))]}
+			group = append([]varOpConstraint{anchor}, group...)
 		}
 
-		// Select a suitable code position for the current variable constraint.
 		pos := int(s.rnd.Int31n(int32(s.codeSize)))
 		startPos := pos
-		for !s.fits(pos, cur.op) {
+		for !s.groupFits(pos, group) {
 			pos++
 			if pos >= s.codeSize {
 				pos = 0
@@ -413,14 +433,56 @@ func (s *varCodeConstraintSolver) solveVarOps(varOps []varOpConstraint) error {
 			}
 		}
 
-		boundVariables[cur.variable] = cur.op
+		for _, cur := range group {
+			s.markUsed(pos+cur.offset, cur.op)
+			s.ops = append(s.ops, constOpConstraint{pos + cur.offset, cur.op})
+		}
 
-		s.markUsed(pos, cur.op)
-		s.ops = append(s.ops, constOpConstraint{pos, cur.op})
-
-		s.assign(cur.variable, pos)
+		s.assign(variable, pos)
 	}
 	return nil
+}
+
+// groupVarOpsByVariable collects the constraints of each variable, removing
+// duplicates and reporting conflicting constraints on the same position. The
+// returned order lists the variables as first encountered, to keep the
+// generation deterministic.
+func groupVarOpsByVariable(varOps []varOpConstraint) (map[Variable][]varOpConstraint, []Variable, error) {
+	groups := map[Variable][]varOpConstraint{}
+	order := []Variable{}
+	for _, cur := range varOps {
+		group, seen := groups[cur.variable]
+		if !seen {
+			order = append(order, cur.variable)
+		}
+		duplicate := false
+		for _, other := range group {
+			if other.offset != cur.offset {
+				continue
+			}
+			if other.op != cur.op {
+				return nil, nil, fmt.Errorf("%w, unable to satisfy conflicting constraint for %v and %v", ErrUnsatisfiable, other, cur)
+			}
+			duplicate = true
+		}
+		if !duplicate {
+			group = append(group, cur)
+		}
+		groups[cur.variable] = group
+	}
+	for _, group := range groups {
+		sort.Slice(group, func(i, j int) bool { return group[i].offset < group[j].offset })
+	}
+	return groups, order, nil
+}
+
+func (s *varCodeConstraintSolver) groupFits(pos int, group []varOpConstraint) bool {
+	for _, cur := range group {
+		if !s.fits(pos+cur.offset, cur.op) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *varCodeConstraintSolver) solveIsCode(varIsCodeConstraints []varIsCodeConstraint) error {

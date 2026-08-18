@@ -356,6 +356,47 @@ func TestSumWithOverflow(t *testing.T) {
 	}
 }
 
+func TestDecodeSingleImmediate_ValidOperandsDecodeToDistinctDepths(t *testing.T) {
+	seen := map[int]bool{}
+	for i := range 256 {
+		if 90 < i && i < 128 {
+			continue
+		}
+		n := decodeSingleImmediate(byte(i))
+		if n < 17 || n > 235 {
+			t.Errorf("operand 0x%02x decodes to %d, outside [17, 235]", i, n)
+		}
+		if seen[n] {
+			t.Errorf("depth %d is encoded by more than one operand", n)
+		}
+		seen[n] = true
+	}
+	if got, want := len(seen), 219; got != want {
+		t.Errorf("got %d distinct depths, want %d", got, want)
+	}
+}
+
+func TestDecodePairImmediate_ValidOperandsDecodeToDistinctPositionPairs(t *testing.T) {
+	type pair struct{ n, m int }
+	seen := map[pair]bool{}
+	for i := range 256 {
+		if 81 < i && i < 128 {
+			continue
+		}
+		n, m := decodePairImmediate(byte(i))
+		if n < 1 || m <= n || n+m > 30 {
+			t.Errorf("operand 0x%02x decodes to (%d, %d), violating 1 <= n < m and n+m <= 30", i, n, m)
+		}
+		if seen[pair{n, m}] {
+			t.Errorf("pair (%d, %d) is encoded by more than one operand", n, m)
+		}
+		seen[pair{n, m}] = true
+	}
+	if got, want := len(seen), 210; got != want {
+		t.Errorf("got %d distinct pairs, want %d", got, want)
+	}
+}
+
 func TestSpecification_OpsWithDynamicCostHandleOverflowSizes(t *testing.T) {
 
 	indexOfMemParam := map[vm.OpCode][]int{
