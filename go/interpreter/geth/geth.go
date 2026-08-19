@@ -35,19 +35,13 @@ func init() {
 type gethVm struct{}
 
 // Defines the newest supported revision for this interpreter implementation.
-// Amsterdam is excluded because the CT specification does not model it yet:
-// it lacks the transfer log EIP-7708 has SELFDESTRUCT emit.
-const newestSupportedRevision = tosca.R15_Osaka
+const newestSupportedRevision = tosca.R16_Amsterdam
 
 func (m *gethVm) Run(parameters tosca.Parameters) (tosca.Result, error) {
 	if parameters.Revision > newestSupportedRevision {
 		return tosca.Result{}, &tosca.ErrUnsupportedRevision{Revision: parameters.Revision}
 	}
-	return run(parameters)
-}
 
-// run is Run without the revision check, so tests can cover newer revisions.
-func run(parameters tosca.Parameters) (tosca.Result, error) {
 	evm, contract, stateDb := createGethInterpreterContext(parameters)
 	defer evm.Release()
 
