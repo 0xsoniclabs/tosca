@@ -282,6 +282,12 @@ impl u256 {
     pub const ONE: Self = Self(U256::ONE);
     pub const MAX: Self = Self(U256::MAX);
 
+    /// Returns whether the value is zero.
+    pub fn is_zero(self) -> bool {
+        let (hi, lo) = self.0.into_words();
+        hi | lo == 0
+    }
+
     pub fn into_u64_with_overflow(self) -> (u64, bool) {
         let (hi, lo) = self.0.into_words();
         (lo as u64, hi != 0 || lo > u64::MAX as u128)
@@ -603,6 +609,15 @@ mod tests {
         );
         // the 12 most significant bytes do not fit into an address and are dropped
         assert_eq!(Address::from(u256::MAX), Address { bytes: [0xff; 20] });
+    }
+
+    #[rstest]
+    #[case::zero(u256::ZERO, true)]
+    #[case::lowest_bit(u256::ONE, false)]
+    #[case::highest_bit(u256::ONE << u256::from(255u8), false)]
+    #[case::second_word(u256::ONE << u256::from(64u8), false)]
+    fn is_zero(#[case] value: u256, #[case] expected: bool) {
+        assert_eq!(value.is_zero(), expected);
     }
 
     #[rstest]

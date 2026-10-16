@@ -1025,7 +1025,8 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         gas_left: Gas,
         stack: Stack<'_>,
     ) -> OpFnResult<'a, STEPPABLE> {
-        let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, |lhs, rhs| lhs == rhs, 3)?;
+        let (pc, gas_left, stack) =
+            Self::binary_op(pc, gas_left, stack, |lhs, rhs| (lhs ^ rhs).is_zero(), 3)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
@@ -1853,7 +1854,7 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(10)?;
         let [cond, dest] = stack.pop()?;
-        if cond == u256::ZERO {
+        if cond.is_zero() {
             pc.next();
         } else {
             interpreter.code.try_jump(&mut pc, dest)?;
