@@ -39,7 +39,7 @@ performance-nightly = ["performance", "tail-call", "simd"]
 
 # individual optimizations
 mimalloc = ["dep:mimalloc"]
-hash-cache = ["dep:lru"]
+hash-cache = ["dep:rapidhash", "dep:lru"]
 code-analysis-cache = ["dep:nohash-hasher", "dep:lru"]
 alloc-reuse = []
 unsafe-hints = []
@@ -64,6 +64,7 @@ arbitrary = { version = "1.4.2", features = ["derive"], optional = true }
 mimalloc = { version = "0.1.52", features = ["v2"], optional = true }
 lru = { version = "0.18.2", optional = true }
 nohash-hasher = { version = "0.2.0", optional = true }
+rapidhash = { version = "4.5.1", optional = true }
 
 [dev-dependencies]
 # workaround for enabling mock feature also in integration tests

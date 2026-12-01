@@ -1,3 +1,8 @@
+#[cfg(feature = "hash-cache")]
+use std::hash::{BuildHasher, Hasher};
+
+#[cfg(feature = "hash-cache")]
+use rapidhash::v3::{RapidSecrets, rapidhash_v3_inline};
 use sha3::{Digest, Keccak256, digest::FixedOutput};
 
 #[cfg(feature = "hash-cache")]
@@ -5,9 +10,9 @@ use crate::types::Cache;
 use crate::types::u256;
 
 #[cfg(feature = "hash-cache")]
-type HashCache32 = Cache<[u8; 32], u256>;
+type HashCache32 = Cache<[u8; 32], u256, FixedLenRapidHashBuilder>;
 #[cfg(feature = "hash-cache")]
-type HashCache64 = Cache<[u8; 64], u256>;
+type HashCache64 = Cache<[u8; 64], u256, FixedLenRapidHashBuilder>;
 
 /// Computes Keccak-256 hashes. With the `hash-cache` feature, hashes of 32 and 64 byte inputs, the
 /// most common sizes, are cached.
@@ -82,6 +87,55 @@ impl HashCache {
     }
 }
 
+/// Builds [`FixedLenRapidHasher`]s with secrets that are random per instance.
+#[cfg(feature = "hash-cache")]
+#[derive(Clone, Copy)]
+struct FixedLenRapidHashBuilder(RapidSecrets);
+
+#[cfg(feature = "hash-cache")]
+impl Default for FixedLenRapidHashBuilder {
+    fn default() -> Self {
+        Self(RapidSecrets::random())
+    }
+}
+
+#[cfg(feature = "hash-cache")]
+impl BuildHasher for FixedLenRapidHashBuilder {
+    type Hasher = FixedLenRapidHasher;
+
+    #[inline(always)]
+    fn build_hasher(&self) -> Self::Hasher {
+        FixedLenRapidHasher {
+            secrets: self.0,
+            hash: 0,
+        }
+    }
+}
+
+/// Hashes a byte array with a single rapidhash call over all bytes. The length prefix is skipped,
+/// because all keys of a cache have the same length.
+#[cfg(feature = "hash-cache")]
+struct FixedLenRapidHasher {
+    secrets: RapidSecrets,
+    hash: u64,
+}
+
+#[cfg(feature = "hash-cache")]
+impl Hasher for FixedLenRapidHasher {
+    #[inline(always)]
+    fn write(&mut self, bytes: &[u8]) {
+        self.hash = rapidhash_v3_inline::<true, false, false>(bytes, &self.secrets);
+    }
+
+    #[inline(always)]
+    fn write_usize(&mut self, _: usize) {}
+
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rstest::rstest;
@@ -150,5 +204,28 @@ mod tests {
         let data = vec![0xab; len];
         assert_eq!(format!("{:x}", cache.hash(&data)), expected);
         assert_eq!(format!("{:x}", cache.hash(&data)), expected); // second call hits the cache if applicable
+    }
+
+    #[cfg(feature = "hash-cache")]
+    #[test]
+    fn fixed_len_rapid_hash_builder_default_draws_a_new_seed_per_instance() {
+        assert_ne!(
+            FixedLenRapidHashBuilder::default().0.seed,
+            FixedLenRapidHashBuilder::default().0.seed
+        );
+    }
+
+    #[cfg(feature = "hash-cache")]
+    #[rstest]
+    #[case::bytes_32([0xab; 32])]
+    #[case::bytes_64([0xab; 64])]
+    fn fixed_len_rapid_hash_builder_returns_rapidhash_v3_of_the_bytes(
+        #[case] key: impl std::hash::Hash + AsRef<[u8]>,
+    ) {
+        let hash_builder = FixedLenRapidHashBuilder::default();
+        assert_eq!(
+            hash_builder.hash_one(&key),
+            rapidhash_v3_inline::<true, false, false>(key.as_ref(), &hash_builder.0)
+        );
     }
 }
