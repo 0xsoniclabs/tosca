@@ -2169,11 +2169,12 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
             .memory
             .get_mut_slice(offset, len, &mut gas_left)?;
 
-        if value
-            > interpreter
-                .context
-                .get_balance(&interpreter.message.recipient)
-                .into()
+        if value != u256::ZERO
+            && value
+                > interpreter
+                    .context
+                    .get_balance(&interpreter.message.recipient)
+                    .into()
         {
             interpreter.last_call_return_data = LastCallReturnData::Slice(&[]);
             stack.push(u256::ZERO)?;
@@ -2264,12 +2265,13 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         let stipend: u64 = if value == u256::ZERO { 0 } else { 2_300 };
         gas_left.add(stipend.cast_signed())?;
 
-        if value
-            > u256::from(
-                interpreter
-                    .context
-                    .get_balance(&interpreter.message.recipient),
-            )
+        if value != u256::ZERO
+            && value
+                > u256::from(
+                    interpreter
+                        .context
+                        .get_balance(&interpreter.message.recipient),
+                )
         {
             interpreter.last_call_return_data = LastCallReturnData::Slice(&[]);
             stack.push(u256::ZERO)?;
@@ -2460,7 +2462,6 @@ mod tests {
         Address, ExecutionResult, MessageKind, Revision, StatusCode, StepResult, StepStatusCode,
         Uint256,
     };
-    use mockall::predicate;
     #[cfg(feature = "fn-ptr-conversion-dispatch")]
     use rstest::rstest;
 
@@ -2915,11 +2916,6 @@ mod tests {
         };
 
         let mut context = MockExecutionContextTrait::new();
-        context
-            .expect_get_balance()
-            .times(1)
-            .with(predicate::eq(Address::from(message.recipient)))
-            .return_const(Uint256::from(u256::ZERO));
         context
             .expect_call()
             .times(1)
