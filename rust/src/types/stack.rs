@@ -36,9 +36,29 @@ pub struct GasAndSize(u64);
 
 impl GasAndSize {
     /// Packs `gas_left` and the size of `stack`.
+    ///
+    /// Without `tail-call` the handlers unpack both from the word the previous handler returned
+    /// and pack what they made of them. Packed from scratch, the gas counter would pass through
+    /// a mask, the addition of the stack size and the addition of its own change in every
+    /// handler, because the compiler does not see that the masked gas counter and the stack size
+    /// add up to the word they came from. So the word is packed as the word the stack was
+    /// unpacked from plus what changed since: the differences are constants the compiler folds,
+    /// which leaves one addition to the word.
     #[expect(clippy::needless_pass_by_value)]
     pub fn new(gas_left: Gas, stack: Stack<'_>) -> Self {
-        Self(gas_left.as_u64() << 16 | stack.size as u64)
+        std::cfg_select! {
+            feature = "tail-call" => Self(gas_left.as_u64() << 16 | stack.size as u64),
+            _ => {
+                let from = stack.unpacked_from;
+                let gas_change = gas_left.as_u64().wrapping_sub(from.0 >> 16);
+                let size_change = (stack.size as u64).wrapping_sub(from.0 & 0xffff);
+                Self(
+                    from.0
+                        .wrapping_add(gas_change << 16)
+                        .wrapping_add(size_change),
+                )
+            }
+        }
     }
 
     /// Returns the gas counter.
@@ -64,6 +84,10 @@ pub struct Stack<'s> {
     /// Invariant: a multiple of the element size and at most the size of the buffer. The hint in
     /// [`Stack::len`] relies on it with `unsafe-hints`.
     size: usize,
+    /// The word the size was unpacked from, see [`GasAndSize::new`]. With `tail-call` the stack
+    /// is passed from handler to handler, so it stays at two words.
+    #[cfg(not(feature = "tail-call"))]
+    unpacked_from: GasAndSize,
 }
 
 impl<'s> Stack<'s> {
@@ -81,7 +105,12 @@ impl<'s> Stack<'s> {
 
     /// Lends `buffer` out as an empty stack.
     pub fn empty(buffer: &'s mut StackBuffer) -> Self {
-        Self { buffer, size: 0 }
+        Self {
+            buffer,
+            size: 0,
+            #[cfg(not(feature = "tail-call"))]
+            unpacked_from: GasAndSize(0),
+        }
     }
 
     /// Lends `buffer` out as the stack whose size `state` holds.
@@ -89,6 +118,8 @@ impl<'s> Stack<'s> {
         Self {
             buffer,
             size: state.stack_size(),
+            #[cfg(not(feature = "tail-call"))]
+            unpacked_from: state,
         }
     }
 
@@ -249,7 +280,12 @@ mod tests {
         }
         let size = values.len() * size_of::<u256>();
         assert!(size <= size_of::<StackBuffer>());
-        Stack { buffer, size }
+        Stack {
+            buffer,
+            size,
+            #[cfg(not(feature = "tail-call"))]
+            unpacked_from: GasAndSize(0),
+        }
     }
 
     #[test]
@@ -273,6 +309,23 @@ mod tests {
         let gas = Gas::new(gas.cast_signed()).unwrap();
         let mut buffer = Stack::new_buffer();
         assert_eq!(GasAndSize::new(gas, stack(&mut buffer, values)).0, expected);
+    }
+
+    #[cfg(not(feature = "tail-call"))]
+    #[rstest]
+    #[case::same_gas_and_size((5 << 16) | (2 * 32))]
+    #[case::other_gas_and_size((9 << 16) | (7 * 32))]
+    #[case::full((Gas::MAX << 16) | (Stack::CAPACITY as u64 * 32))]
+    fn gas_and_size_new_packs_the_same_word_whatever_the_stack_was_unpacked_from(
+        #[case] unpacked_from: u64,
+    ) {
+        let mut buffer = Stack::new_buffer();
+        let mut stack = stack(&mut buffer, &[1, 2]);
+        stack.unpacked_from = GasAndSize(unpacked_from);
+        assert_eq!(
+            GasAndSize::new(Gas::new(5).unwrap(), stack).0,
+            (5 << 16) | (2 * 32)
+        );
     }
 
     #[rstest]
