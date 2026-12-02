@@ -71,6 +71,23 @@ impl<'a, const STEPPABLE: bool> Code<'a, STEPPABLE> {
         }
     }
 
+    /// Moves `pc`, at a push-jump entry, to the jump destination that the entry holds.
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
+    pub fn push_jump(&self, pc: &mut Pc<'a, STEPPABLE>) -> Result<(), FailStatus> {
+        let index = pc.push_jump_dest();
+        // The analysis writes only destinations in bounds, so this never fails. Replacing it with
+        // a hint saves one compare but no measurable time, which does not justify `unsafe`.
+        if index >= self.code_analysis.len() {
+            std::hint::cold_path();
+            return Err(FailStatus::BadJumpDestination);
+        }
+        *pc = Pc::at(self.code_analysis, index);
+        Ok(())
+    }
+
     /// Moves `pc` to `dest`, which has to be a jump destination.
     pub fn try_jump(&self, pc: &mut Pc<'a, STEPPABLE>, dest: u256) -> Result<(), FailStatus> {
         let dest = u64::try_from(dest).map_err(|_| FailStatus::BadJumpDestination)? as usize;
@@ -228,6 +245,17 @@ impl<'a, const STEPPABLE: bool> Pc<'a, STEPPABLE> {
         self.entry().get_data()
     }
 
+    /// Returns the jump destination that the current push-jump entry holds.
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
+    fn push_jump_dest(self) -> usize {
+        // The analysis writes the destination from a usize, so the low 64 bits are all of it.
+        // Unlike a conversion that checks the upper bytes, taking them does not read those.
+        self.entry().get_data().into_u64_with_overflow().0 as usize
+    }
+
     /// Advances to the jump destination behind the no-ops, whose distance the entry holds.
     #[cfg(any(
         feature = "switch-conversion-dispatch",
@@ -324,6 +352,21 @@ mod tests {
         // the counter tells them apart.
         pc.next();
         assert_eq!(pc.code_offset(), code_offset + 1);
+    }
+
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
+    #[test]
+    fn code_push_jump_moves_the_pc_to_the_jump_dest_of_the_entry() {
+        let bytes = [PUSH1, 3, Opcode::Jump as u8, DEST];
+        let cache = CodeAnalysisCache::default();
+        let analysis = CodeAnalysis::new(&bytes, None, &cache);
+        let code = Code::<false>::new(&bytes, &analysis);
+        let mut pc = Pc::new(&analysis, 0);
+        assert_eq!(code.push_jump(&mut pc), Ok(()));
+        assert_eq!(pc.code_offset(), 3);
     }
 
     #[cfg(not(any(
