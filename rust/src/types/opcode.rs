@@ -181,9 +181,15 @@ pub enum Opcode {
     Sar = SAR,
     Clz = CLZ,
     Sha3 = SHA3,
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     NoOp = SHA3 + 1,
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     SkipNoOps = SHA3 + 2,
     Address = ADDRESS,
     Balance = BALANCE,
@@ -314,7 +320,10 @@ pub enum Opcode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodeByteType {
     JumpDest,
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     Push,
     Opcode,
     DataOrInvalid,
@@ -338,7 +347,10 @@ pub fn code_byte_type(code_byte: u8) -> (CodeByteType, usize) {
         | REVERT | INVALID | SELFDESTRUCT => (CodeByteType::Opcode, 0),
         PUSH1..=PUSH32 => (
             std::cfg_select! {
-                feature = "fn-ptr-conversion-dispatch" => CodeByteType::Push,
+                any(
+                    feature = "switch-conversion-dispatch",
+                    feature = "fn-ptr-conversion-dispatch"
+                ) => CodeByteType::Push,
                 _ => CodeByteType::Opcode,
             },
             (code_byte - Opcode::Push1 as u8 + 1) as usize,
@@ -353,7 +365,10 @@ mod tests {
     use super::*;
 
     const PUSH_CODE_BYTE_TYPE: CodeByteType = std::cfg_select! {
-        feature = "fn-ptr-conversion-dispatch" => CodeByteType::Push,
+        any(
+            feature = "switch-conversion-dispatch",
+            feature = "fn-ptr-conversion-dispatch"
+        ) => CodeByteType::Push,
         _ => CodeByteType::Opcode,
     };
 

@@ -1,18 +1,16 @@
-use crate::{
-    Opcode,
-    interpreter::{self, OpFn},
-    types::CodeByteType,
-    u256,
-};
+#[cfg(feature = "fn-ptr-conversion-dispatch")]
+use crate::interpreter::{self, OpFn};
+use crate::{Opcode, types::CodeByteType, u256};
 
-/// An entry of a [`crate::types::CodeAnalysis`]: the handler to dispatch to, the data it reads and
-/// the code offset it reports.
-// All function pointers stored here are pointers to functions implementing opcodes and come from
-// the same jumptable. This means that for the same opcode we always get the same function pointer.
-// Since the pointers are the top entry point of the function implementing the opcode, two different
-// opcodes cannot have the same function pointer because then they would do the same thing. This
-// means that comparing function pointers for equality is equivalent to comparing the opcodes they
-// implement for equality.
+/// An entry of a [`crate::types::CodeAnalysis`]: the opcode (`switch-conversion-dispatch`) or the
+/// handler (`fn-ptr-conversion-dispatch`) to dispatch to, the data it reads and the code offset it
+/// reports.
+// With `fn-ptr-conversion-dispatch`, all function pointers stored here are pointers to functions
+// implementing opcodes and come from the same jumptable. This means that for the same opcode we
+// always get the same function pointer. Since the pointers are the top entry point of the function
+// implementing the opcode, two different opcodes cannot have the same function pointer because then
+// they would do the same thing. This means that comparing function pointers for equality is
+// equivalent to comparing the opcodes they implement for equality.
 #[derive(Clone, Debug)]
 #[cfg_attr(
     test,
@@ -21,7 +19,11 @@ use crate::{
 )]
 pub struct OpFnData<const STEPPABLE: bool> {
     /// The handler of the opcode.
+    #[cfg(feature = "fn-ptr-conversion-dispatch")]
     func: OpFn<STEPPABLE>,
+    /// The opcode, which the loop matches on.
+    #[cfg(feature = "switch-conversion-dispatch")]
+    op: u8,
     /// The push data, or for a skip-no-ops entry the distance to the jump destination.
     data: u256,
     /// The code offset of the instruction, or for padding that of the jump destination behind it.
@@ -31,10 +33,14 @@ pub struct OpFnData<const STEPPABLE: bool> {
 const _: () = assert!(size_of::<OpFnData<false>>() == 48);
 
 impl<const STEPPABLE: bool> OpFnData<STEPPABLE> {
-    /// Creates a new [`OpFnData`] with the handler of `op`.
+    /// Creates a new [`OpFnData`] with the handler of `op`, or with `switch-conversion-dispatch`
+    /// with `op`.
     pub fn func(op: u8, data: u256, code_offset: usize) -> Self {
         Self {
+            #[cfg(feature = "fn-ptr-conversion-dispatch")]
             func: interpreter::get_jumptable()[op as usize],
+            #[cfg(feature = "switch-conversion-dispatch")]
+            op,
             data,
             code_offset: code_offset as u64,
         }
@@ -71,13 +77,21 @@ impl<const STEPPABLE: bool> OpFnData<STEPPABLE> {
         Self::func(Opcode::Stop as u8, u256::ZERO, code_offset)
     }
 
-    /// Returns the [`CodeByteType`] of the entry, derived from its handler. Push opcodes report
-    /// [`CodeByteType::Opcode`].
+    /// Returns the [`CodeByteType`] of the entry, derived from its handler or opcode. Push opcodes
+    /// report [`CodeByteType::Opcode`].
     pub fn code_byte_type(&self) -> CodeByteType {
-        let jumptable = interpreter::get_jumptable::<STEPPABLE>();
-        if std::ptr::fn_addr_eq(self.func, jumptable[Opcode::JumpDest as u8 as usize]) {
+        let holds = |op: Opcode| {
+            std::cfg_select! {
+                feature = "switch-conversion-dispatch" => self.op == op as u8,
+                _ => std::ptr::fn_addr_eq(
+                    self.func,
+                    interpreter::get_jumptable::<STEPPABLE>()[op as u8 as usize],
+                ),
+            }
+        };
+        if holds(Opcode::JumpDest) {
             CodeByteType::JumpDest
-        } else if std::ptr::fn_addr_eq(self.func, jumptable[Opcode::Invalid as u8 as usize]) {
+        } else if holds(Opcode::Invalid) {
             CodeByteType::DataOrInvalid
         } else {
             CodeByteType::Opcode
@@ -85,8 +99,15 @@ impl<const STEPPABLE: bool> OpFnData<STEPPABLE> {
     }
 
     /// Returns the handler.
+    #[cfg(feature = "fn-ptr-conversion-dispatch")]
     pub fn get_func(&self) -> OpFn<STEPPABLE> {
         self.func
+    }
+
+    /// Returns the opcode.
+    #[cfg(feature = "switch-conversion-dispatch")]
+    pub fn get_op(&self) -> u8 {
+        self.op
     }
 
     /// Returns the data.
@@ -109,8 +130,11 @@ mod tests {
     const ADD: u8 = Opcode::Add as u8;
 
     #[test]
-    fn op_fn_data_func_sets_the_handler_of_op_the_data_and_the_code_offset() {
+    fn op_fn_data_func_sets_the_handler_or_opcode_the_data_and_the_code_offset() {
         let entry = OpFnData::<false>::func(ADD, 1u8.into(), 2);
+        #[cfg(feature = "switch-conversion-dispatch")]
+        assert_eq!(entry.get_op(), ADD);
+        #[cfg(feature = "fn-ptr-conversion-dispatch")]
         assert!(std::ptr::fn_addr_eq(
             entry.get_func(),
             interpreter::get_jumptable::<false>()[ADD as usize]
@@ -120,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn op_fn_data_invalid_holds_the_invalid_handler_zero_data_and_the_code_offset() {
+    fn op_fn_data_invalid_holds_invalid_zero_data_and_the_code_offset() {
         assert_eq!(
             OpFnData::<false>::invalid(2),
             OpFnData::func(Opcode::Invalid as u8, u256::ZERO, 2)
@@ -151,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn op_fn_data_jump_dest_holds_the_jump_dest_handler_zero_data_and_the_code_offset() {
+    fn op_fn_data_jump_dest_holds_jump_dest_zero_data_and_the_code_offset() {
         assert_eq!(
             OpFnData::<false>::jump_dest(2),
             OpFnData::func(Opcode::JumpDest as u8, u256::ZERO, 2)
@@ -159,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn op_fn_data_terminator_holds_the_stop_handler_zero_data_and_the_code_offset() {
+    fn op_fn_data_terminator_holds_stop_zero_data_and_the_code_offset() {
         assert_eq!(
             OpFnData::<false>::terminator(2),
             OpFnData::func(Opcode::Stop as u8, u256::ZERO, 2)
@@ -177,13 +201,14 @@ mod tests {
     )]
     #[case::no_op(OpFnData::func(Opcode::NoOp as u8, u256::ZERO, 0), CodeByteType::Opcode)]
     #[case::terminator(OpFnData::terminator(0), CodeByteType::Opcode)]
-    fn op_fn_data_code_byte_type_derives_the_type_from_the_handler(
+    fn op_fn_data_code_byte_type_derives_the_type_from_the_handler_or_opcode(
         #[case] entry: OpFnData<false>,
         #[case] expected: CodeByteType,
     ) {
         assert_eq!(entry.code_byte_type(), expected);
     }
 
+    #[cfg(feature = "fn-ptr-conversion-dispatch")]
     #[test]
     fn op_fn_data_get_func_returns_the_handler() {
         let func = interpreter::get_jumptable::<false>()[ADD as usize];
@@ -195,26 +220,34 @@ mod tests {
         assert!(std::ptr::fn_addr_eq(entry.get_func(), func));
     }
 
+    #[cfg(feature = "switch-conversion-dispatch")]
     #[test]
-    fn op_fn_data_get_data_returns_the_data() {
+    fn op_fn_data_get_op_returns_the_opcode() {
         let entry = OpFnData::<false> {
-            func: interpreter::get_jumptable()[ADD as usize],
-            data: 1u8.into(),
+            op: ADD,
+            data: u256::ZERO,
             code_offset: 0,
         };
-        assert_eq!(entry.get_data(), 1u8.into());
+        assert_eq!(entry.get_op(), ADD);
+    }
+
+    #[test]
+    fn op_fn_data_get_data_returns_the_data() {
+        assert_eq!(
+            OpFnData::<false>::func(ADD, 1u8.into(), 0).get_data(),
+            1u8.into()
+        );
     }
 
     #[test]
     fn op_fn_data_get_code_offset_returns_the_code_offset() {
-        let entry = OpFnData::<false> {
-            func: interpreter::get_jumptable()[ADD as usize],
-            data: u256::ZERO,
-            code_offset: 2,
-        };
-        assert_eq!(entry.get_code_offset(), 2);
+        assert_eq!(
+            OpFnData::<false>::func(ADD, u256::ZERO, 2).get_code_offset(),
+            2
+        );
     }
 
+    #[cfg(feature = "fn-ptr-conversion-dispatch")]
     #[test]
     fn op_fn_data_debug_prints_the_handler_address_the_data_and_the_code_offset() {
         let func = interpreter::get_jumptable::<false>()[ADD as usize];
@@ -224,6 +257,15 @@ mod tests {
                 "OpFnData {{ func: {:?}, data: u256(1), code_offset: 2 }}",
                 func as *const u8
             )
+        );
+    }
+
+    #[cfg(feature = "switch-conversion-dispatch")]
+    #[test]
+    fn op_fn_data_debug_prints_the_opcode_the_data_and_the_code_offset() {
+        assert_eq!(
+            format!("{:?}", OpFnData::<false>::func(ADD, u256::ONE, 2)),
+            "OpFnData { op: 1, data: u256(1), code_offset: 2 }"
         );
     }
 }

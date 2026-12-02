@@ -1,4 +1,7 @@
-#[cfg(feature = "fn-ptr-conversion-dispatch")]
+#[cfg(any(
+    feature = "switch-conversion-dispatch",
+    feature = "fn-ptr-conversion-dispatch"
+))]
 use std::cmp::min;
 use std::{ops::Deref, sync::Arc};
 
@@ -7,7 +10,10 @@ use nohash_hasher::BuildNoHashHasher;
 
 #[cfg(feature = "code-analysis-cache")]
 use crate::types::Cache;
-#[cfg(feature = "fn-ptr-conversion-dispatch")]
+#[cfg(any(
+    feature = "switch-conversion-dispatch",
+    feature = "fn-ptr-conversion-dispatch"
+))]
 use crate::types::OpFnData;
 use crate::types::{CodeByteType, code_byte_type, u256};
 
@@ -25,9 +31,15 @@ impl std::hash::Hash for u256Hash {
     }
 }
 
-#[cfg(not(feature = "fn-ptr-conversion-dispatch"))]
+#[cfg(not(any(
+    feature = "switch-conversion-dispatch",
+    feature = "fn-ptr-conversion-dispatch"
+)))]
 pub type AnalysisItem<const STEPPABLE: bool> = CodeByteType;
-#[cfg(feature = "fn-ptr-conversion-dispatch")]
+#[cfg(any(
+    feature = "switch-conversion-dispatch",
+    feature = "fn-ptr-conversion-dispatch"
+))]
 pub type AnalysisItem<const STEPPABLE: bool> = OpFnData<STEPPABLE>;
 
 pub struct CodeAnalysisCache<const STEPPABLE: bool>(
@@ -42,12 +54,18 @@ impl<const STEPPABLE: bool> Default for CodeAnalysisCache<STEPPABLE> {
 }
 
 impl<const STEPPABLE: bool> CodeAnalysisCache<STEPPABLE> {
-    #[cfg(not(feature = "fn-ptr-conversion-dispatch"))]
+    #[cfg(not(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    )))]
     const DEFAULT_CACHE_SIZE: usize = 1 << 16; // value taken from evmzero
     // 48B for OpFnData instead of 1B for CodeByteType -> reduce size from 2^16 to about
     // 2^16 / 48 to keep roughly the same memory size
     // default to 2^13 nonetheless for better performance
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     const DEFAULT_CACHE_SIZE: usize = 1 << 13;
 
     #[allow(unused_variables)]
@@ -93,7 +111,10 @@ impl<const STEPPABLE: bool> CodeAnalysis<STEPPABLE> {
 
     /// Converts an offset in the original code to the offset of the corresponding entry in the
     /// analysis.
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     pub fn analysis_offset(&self, code_offset: usize) -> usize {
         // Entry offsets (see [`OpFnData::get_code_offset`]) never decrease, so the entry to enter
         // at is the last one whose offset does not exceed code_offset. No entry sits at a higher
@@ -104,7 +125,10 @@ impl<const STEPPABLE: bool> CodeAnalysis<STEPPABLE> {
             .saturating_sub(1)
     }
 
-    #[cfg(not(feature = "fn-ptr-conversion-dispatch"))]
+    #[cfg(not(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    )))]
     fn analyze_code(code: &[u8]) -> Self {
         let mut code_byte_types = vec![CodeByteType::DataOrInvalid; code.len()];
 
@@ -118,7 +142,10 @@ impl<const STEPPABLE: bool> CodeAnalysis<STEPPABLE> {
         Self(code_byte_types.into())
     }
 
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     fn analyze_code(code: &[u8]) -> Self {
         // Every code byte contributes at most one entry: opcodes and data bytes one each, push
         // data one padding entry per byte but only if a jump destination follows it. So
@@ -200,10 +227,16 @@ impl<const STEPPABLE: bool> Deref for CodeAnalysis<STEPPABLE> {
 mod tests {
     use super::*;
     use crate::types::Opcode;
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     use crate::types::{OpFnData, u256};
 
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     const CODES: &[&[u8]] = {
         const ADD: u8 = Opcode::Add as u8;
         const DEST: u8 = Opcode::JumpDest as u8;
@@ -221,7 +254,10 @@ mod tests {
         ]
     };
 
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     #[test]
     fn analysis_offset_finds_the_last_entry_with_the_requested_code_offset() {
         for code in CODES {
@@ -243,7 +279,10 @@ mod tests {
         assert_eq!(analysis.analysis_offset(2), 1);
     }
 
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     #[test]
     fn analysis_offset_clamps_a_code_offset_past_the_end_to_the_terminator() {
         for code in CODES {
@@ -257,7 +296,10 @@ mod tests {
 
     /// [`crate::types::Code::try_jump`] uses the code offset of a jump destination as its
     /// offset in the analysis.
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     #[test]
     fn jump_dest_entries_sit_at_their_code_offset() {
         for code in CODES {
@@ -270,7 +312,10 @@ mod tests {
         }
     }
 
-    #[cfg(not(feature = "fn-ptr-conversion-dispatch"))]
+    #[cfg(not(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    )))]
     #[test]
     fn analyze_code_single_byte() {
         assert_eq!(
@@ -291,7 +336,10 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     #[test]
     fn analyze_code_single_byte() {
         assert_eq!(
@@ -317,7 +365,10 @@ mod tests {
             [OpFnData::invalid(0), OpFnData::terminator(1)]
         );
     }
-    #[cfg(not(feature = "fn-ptr-conversion-dispatch"))]
+    #[cfg(not(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    )))]
     #[test]
     fn analyze_code_jumpdest() {
         assert_eq!(
@@ -330,7 +381,10 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     #[test]
     fn analyze_code_jumpdest() {
         use crate::u256;
@@ -353,7 +407,10 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "fn-ptr-conversion-dispatch"))]
+    #[cfg(not(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    )))]
     #[test]
     fn analyze_code_push_with_data() {
         assert_eq!(
@@ -419,7 +476,10 @@ mod tests {
             ]
         );
     }
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     #[test]
     fn analyze_code_push_with_data() {
         use crate::u256;

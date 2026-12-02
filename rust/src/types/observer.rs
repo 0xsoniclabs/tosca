@@ -71,7 +71,7 @@ impl<W: Write, const STEPPABLE: bool> Observer<STEPPABLE> for LoggingObserver<W>
         stack: &Stack,
     ) {
         let op = std::cfg_select! {
-            feature = "fn-ptr-conversion-dispatch" => {
+            any(feature = "switch-conversion-dispatch", feature = "fn-ptr-conversion-dispatch") => {
                 {
                     // The terminator entry past the end of the code is not an op, so don't log it.
                     let Some(&op) = interpreter.code[..].get(pc.code_offset()) else {
@@ -135,9 +135,9 @@ mod tests {
     #[rstest]
     #[case::empty_stack(&[Opcode::Add as u8], &[], "op: 0x01, gas left: 100, top of stack: -empty-\n")]
     #[case::top_of_stack(&[Opcode::Add as u8], &[u256::ONE, u256::from(2u8)], "op: 0x01, gas left: 100, top of stack: 2\n")]
-    // Only fn-ptr dispatch reaches pre_op for invalid bytes.
+    // Only the conversion dispatches reach pre_op for invalid bytes.
     #[cfg_attr(
-        feature = "fn-ptr-conversion-dispatch",
+        any(feature = "switch-conversion-dispatch", feature = "fn-ptr-conversion-dispatch"),
         case::invalid(&[0x0c], &[], "op: 0x0c, gas left: 100, top of stack: -empty-\n")
     )]
     fn logging_observer_pre_op_writes_op_gas_and_top_of_stack(
