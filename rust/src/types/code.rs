@@ -58,8 +58,37 @@ impl<'a, const STEPPABLE: bool> Code<'a, STEPPABLE> {
     }
 
     /// Moves `pc` to `dest`, which has to be a jump destination.
-    pub fn try_jump(&self, pc: &mut Pc<'a, STEPPABLE>, dest: u256) -> Result<(), FailStatus> {
-        let dest = u64::try_from(dest).map_err(|_| FailStatus::BadJumpDestination)? as usize;
+    ///
+    /// With `STATIC`, `pc` is at a static jump, whose entry holds the jump destination that the
+    /// PUSH right before it pushes, see [`OpFnData::static_jump`]. If `dest` is that destination,
+    /// which it is whenever the PUSH ran right before, the counter moves to the destination of
+    /// the entry. The next entry then depends on one load from the entry of the jump, not on
+    /// the value the PUSH wrote to the stack coming back from it.
+    pub fn try_jump<const STATIC: bool>(
+        &self,
+        pc: &mut Pc<'a, STEPPABLE>,
+        dest: u256,
+    ) -> Result<(), FailStatus> {
+        let (dest, overflow) = dest.into_u64_with_overflow();
+        #[cfg(feature = "fn-ptr-conversion-dispatch")]
+        if STATIC {
+            // The entry of a jump destination sits at the index of its code offset. `dest` is
+            // compared with the code offset that entry holds and not with the index, so that the
+            // compiler cannot derive the address of the entry from `dest`.
+            let index = pc.static_jump_dest();
+            if let Some(entry) = self.code_analysis.get(index)
+                && !overflow
+                && dest == entry.get_code_offset() as u64
+            {
+                *pc = Pc::at(self.code_analysis, index);
+                return Ok(());
+            }
+        }
+        if overflow {
+            std::hint::cold_path();
+            return Err(FailStatus::BadJumpDestination);
+        }
+        let dest = dest as usize;
 
         let Some(analysis_item) = self.code_analysis.get(dest) else {
             std::hint::cold_path();
@@ -179,6 +208,14 @@ impl<'a, const STEPPABLE: bool> Pc<'a, STEPPABLE> {
         self.entry().get_data()
     }
 
+    /// Returns the jump destination that the current static jump entry holds.
+    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    fn static_jump_dest(self) -> usize {
+        // The analysis writes the destination from a usize, so the low 64 bits are all of it.
+        // Unlike a conversion that checks the upper bytes, taking them does not read those.
+        self.entry().get_data().into_u64_with_overflow().0 as usize
+    }
+
     /// Advances to the jump destination behind the no-ops, whose distance the entry holds.
     #[cfg(feature = "fn-ptr-conversion-dispatch")]
     pub fn jump_to_jumpdest(&mut self) {
@@ -260,12 +297,36 @@ mod tests {
         let analysis = CodeAnalysis::new(bytes, None, &cache);
         let code = Code::<false>::new(bytes, &analysis);
         let mut pc = Pc::new(&analysis, 0);
-        assert_eq!(code.try_jump(&mut pc, dest), expected);
+        assert_eq!(code.try_jump::<false>(&mut pc, dest), expected);
         assert_eq!(pc.code_offset(), code_offset);
         // The padding in front of a jump dest reports its code offset too, so only the entry after
         // the counter tells them apart.
         pc.next();
         assert_eq!(pc.code_offset(), code_offset + 1);
+    }
+
+    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[rstest]
+    #[case::static_dest(3u8.into(), Ok(()), 3)]
+    #[case::other_jump_dest(4u8.into(), Ok(()), 4)]
+    #[case::opcode(2u8.into(), Err(FailStatus::BadJumpDestination), 2)]
+    #[case::static_dest_in_the_low_64_bits(
+        (u256::ONE << 64u8.into()) | 3u8.into(),
+        Err(FailStatus::BadJumpDestination),
+        2
+    )]
+    fn code_try_jump_moves_the_pc_of_a_static_jump_to_any_jump_dest(
+        #[case] dest: u256,
+        #[case] expected: Result<(), FailStatus>,
+        #[case] code_offset: usize,
+    ) {
+        let bytes = [PUSH1, 3, Opcode::Jump as u8, DEST, DEST];
+        let cache = CodeAnalysisCache::default();
+        let analysis = CodeAnalysis::new(&bytes, None, &cache);
+        let code = Code::<false>::new(&bytes, &analysis);
+        let mut pc = Pc::new(&analysis, 2);
+        assert_eq!(code.try_jump::<true>(&mut pc, dest), expected);
+        assert_eq!(pc.code_offset(), code_offset);
     }
 
     #[cfg(not(feature = "fn-ptr-conversion-dispatch"))]
