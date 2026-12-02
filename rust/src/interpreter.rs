@@ -1,6 +1,8 @@
 //! The interpreter runs the opcode handlers of a jump table, as a chain of tail calls with
-//! `tail-call` and from a loop without. The choices below keep the hot state of a run in
-//! registers.
+//! `tail-call` and from a loop without. The loop calls the handler it finds in the jump table
+//! under the opcode, or with `fn-ptr-conversion-dispatch` in the entry of the code analysis. With
+//! `switch-dispatch` the entry holds the opcode instead, and the loop matches on it with the
+//! handlers inlined into the arms. The choices below keep the hot state of a run in registers.
 //!
 //! # State in registers
 //!
@@ -130,6 +132,44 @@ macro_rules! next {
         let _ = $interpreter;
         return Ok(($pc, GasAndSize::new($gas_left, $stack)));
     }};
+}
+
+/// Dispatches the opcode `$op` with a `match` whose arms call the entries of the jump table by
+/// name. The compiler inlines them, so the loop reaches a handler with one indirect jump and
+/// leaves it with a jump back, where the jump table needs an indirect call and a return.
+#[cfg(feature = "switch-dispatch")]
+macro_rules! switch_dispatch {
+    ($op:expr, $interpreter:expr, $pc:expr, $gas_left:expr, $stack:expr) => {
+        switch_dispatch!(
+            $op, $interpreter, $pc, $gas_left, $stack;
+            0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+            16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
+            32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47
+            48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63
+            64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79
+            80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95
+            96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111
+            112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127
+            128 129 130 131 132 133 134 135 136 137 138 139 140 141 142 143
+            144 145 146 147 148 149 150 151 152 153 154 155 156 157 158 159
+            160 161 162 163 164 165 166 167 168 169 170 171 172 173 174 175
+            176 177 178 179 180 181 182 183 184 185 186 187 188 189 190 191
+            192 193 194 195 196 197 198 199 200 201 202 203 204 205 206 207
+            208 209 210 211 212 213 214 215 216 217 218 219 220 221 222 223
+            224 225 226 227 228 229 230 231 232 233 234 235 236 237 238 239
+            240 241 242 243 244 245 246 247 248 249 250 251 252 253 254 255
+        )
+    };
+    ($op:expr, $interpreter:expr, $pc:expr, $gas_left:expr, $stack:expr; $($opcode:literal)+) => {
+        match $op {
+            $($opcode => (const { gen_jumptable::<STEPPABLE>()[$opcode] })(
+                $interpreter,
+                $pc,
+                $gas_left,
+                $stack,
+            ),)+
+        }
+    };
 }
 
 const fn gen_jumptable<const STEPPABLE: bool>() -> [OpFn<STEPPABLE>; 256] {
@@ -399,6 +439,7 @@ const fn gen_jumptable<const STEPPABLE: bool>() -> [OpFn<STEPPABLE>; 256] {
     ]
 }
 
+#[cfg(not(feature = "switch-dispatch"))]
 pub const fn get_jumptable<const STEPPABLE: bool>() -> &'static [OpFn<STEPPABLE>; 256] {
     static JUMPTABLE_STEPPABLE: [OpFn<true>; 256] = gen_jumptable();
     static JUMPTABLE_NON_STEPPABLE: [OpFn<false>; 256] = gen_jumptable();
@@ -571,6 +612,7 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
             let gas_left = state.gas();
             observer.pre_op(&self, pc, &gas_left, &stack);
             let result = std::cfg_select! {
+                feature = "switch-dispatch" => switch_dispatch!(op, &mut self, pc, gas_left, stack),
                 feature = "fn-ptr-conversion-dispatch" => op(&mut self, pc, gas_left, stack),
                 _ => get_jumptable()[op as usize](&mut self, pc, gas_left, stack),
             };
@@ -2464,6 +2506,11 @@ mod tests {
     #[cfg(feature = "fn-ptr-conversion-dispatch")]
     use rstest::rstest;
 
+    #[cfg(all(
+        feature = "fn-ptr-conversion-dispatch",
+        not(feature = "switch-dispatch")
+    ))]
+    use crate::interpreter::get_jumptable;
     use crate::{
         interpreter::Interpreter,
         types::{
@@ -2473,7 +2520,7 @@ mod tests {
     };
     #[cfg(feature = "fn-ptr-conversion-dispatch")]
     use crate::{
-        interpreter::{Exit, OpFn, Parked, get_jumptable},
+        interpreter::{Exit, Parked},
         types::{Code, ExecStatus, LastCallReturnData, Pc},
         utils::{Gas, GasRefund},
     };
@@ -2830,18 +2877,24 @@ mod tests {
 
     #[cfg(feature = "fn-ptr-conversion-dispatch")]
     #[rstest]
-    #[case::charges_and_skips_the_jump_dest(get_jumptable::<false>()[Opcode::Stop as usize], 3, 0)]
+    #[case::charges_and_skips_the_jump_dest(
+        CodeAnalysisCache::<false>::default(),
+        Opcode::Stop,
+        3,
+        0
+    )]
     #[case::stops_on_the_jump_dest_when_steppable(
-        get_jumptable::<true>()[Opcode::JumpDest as usize],
+        CodeAnalysisCache::<true>::default(),
+        Opcode::JumpDest,
         2,
         1
     )]
     fn interpreter_skip_no_ops_skips_the_jump_dest_unless_steppable<const STEPPABLE: bool>(
-        #[case] expected_op: OpFn<STEPPABLE>,
+        #[case] code_analysis_cache: CodeAnalysisCache<STEPPABLE>,
+        #[case] expected_op: Opcode,
         #[case] expected_code_offset: usize,
         #[case] expected_gas_left: u64,
     ) {
-        let code_analysis_cache = CodeAnalysisCache::<STEPPABLE>::default();
         let hash_cache = HashCache::default();
         let mut context = MockExecutionContextTrait::new();
         let message = MockExecutionMessage::default().into();
@@ -2883,7 +2936,13 @@ mod tests {
                 Err(Exit::Stopped) => (interpreter.parked.pc, interpreter.parked.state),
                 Err(Exit::Failed(err)) => panic!("{err:?}"),
             };
-        assert!(std::ptr::fn_addr_eq(pc.get(), expected_op));
+        #[cfg(feature = "switch-dispatch")]
+        assert_eq!(pc.get(), expected_op as u8);
+        #[cfg(not(feature = "switch-dispatch"))]
+        assert!(std::ptr::fn_addr_eq(
+            pc.get(),
+            get_jumptable::<STEPPABLE>()[expected_op as usize]
+        ));
         assert_eq!(pc.code_offset(), expected_code_offset);
         assert_eq!(state.gas().as_u64(), expected_gas_left);
     }

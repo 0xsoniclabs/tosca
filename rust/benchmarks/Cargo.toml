@@ -12,6 +12,7 @@ code-analysis-cache = ["evmrs/code-analysis-cache"]
 alloc-reuse = ["evmrs/alloc-reuse"]
 unsafe-hints = ["evmrs/unsafe-hints"]
 fn-ptr-conversion-dispatch = ["evmrs/fn-ptr-conversion-dispatch"]
+switch-dispatch = ["evmrs/switch-dispatch"]
 tail-call = ["evmrs/tail-call"]
 simd = ["evmrs/simd"]
 

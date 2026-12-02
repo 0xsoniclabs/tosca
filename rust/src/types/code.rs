@@ -2,9 +2,14 @@
 use std::ptr::NonNull;
 use std::{self, marker::PhantomData, ops::Deref};
 
-use crate::types::{CodeAnalysis, CodeByteType, FailStatus, code_analysis::AnalysisItem, u256};
+#[cfg(all(
+    feature = "fn-ptr-conversion-dispatch",
+    not(feature = "switch-dispatch")
+))]
+use crate::interpreter::OpFn;
 #[cfg(feature = "fn-ptr-conversion-dispatch")]
-use crate::{interpreter::OpFn, types::OpFnData};
+use crate::types::OpFnData;
+use crate::types::{CodeAnalysis, CodeByteType, FailStatus, code_analysis::AnalysisItem, u256};
 
 /// The code of a run and its analysis, which stay fixed while a [`Pc`] moves over them. Both are
 /// borrowed, the analysis from the [`CodeAnalysis`] that the caller owns, so a run can hold it by
@@ -151,9 +156,20 @@ impl<'a, const STEPPABLE: bool> Pc<'a, STEPPABLE> {
     /// that stops execution and the counter can never advance past it, so there is always an entry
     /// to dispatch to. Invalid opcodes hold the handler for [crate::types::Opcode::Invalid], hence
     /// no error handling is needed either.
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(all(
+        feature = "fn-ptr-conversion-dispatch",
+        not(feature = "switch-dispatch")
+    ))]
     pub fn get(self) -> OpFn<STEPPABLE> {
         self.entry().get_func()
+    }
+
+    /// Returns the opcode of the entry at the counter. Like the handler without `switch-dispatch`,
+    /// there is always one to dispatch on, and it is that of [crate::types::Opcode::Invalid] for
+    /// an invalid opcode.
+    #[cfg(feature = "switch-dispatch")]
+    pub fn get(self) -> u8 {
+        self.entry().get_op()
     }
 
     /// Advances the counter to the next entry of the analysis.
@@ -343,8 +359,12 @@ mod tests {
     ) {
         let cache = CodeAnalysisCache::default();
         let analysis = CodeAnalysis::new(bytes, None, &cache);
+        let pc = Pc::<false>::new(&analysis, offset);
+        #[cfg(feature = "switch-dispatch")]
+        assert_eq!(pc.get(), expected as u8);
+        #[cfg(not(feature = "switch-dispatch"))]
         assert!(std::ptr::fn_addr_eq(
-            Pc::<false>::new(&analysis, offset).get(),
+            pc.get(),
             crate::interpreter::get_jumptable::<false>()[expected as usize]
         ));
     }
@@ -393,6 +413,9 @@ mod tests {
         pc.jump_to_jumpdest();
         // The no-ops report the code offset of the jump dest too, so only the handler tells them
         // apart.
+        #[cfg(feature = "switch-dispatch")]
+        assert_eq!(pc.get(), DEST);
+        #[cfg(not(feature = "switch-dispatch"))]
         assert!(std::ptr::fn_addr_eq(
             pc.get(),
             crate::interpreter::get_jumptable::<false>()[DEST as usize]

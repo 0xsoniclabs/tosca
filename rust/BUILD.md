@@ -70,6 +70,10 @@ A list of all features can be found in the `[features]` section in [Cargo.toml](
 For convenience there is also a feature named `performance` which enables all optimizations that build on stable Rust.
 Features `tail-call` and `simd` are not among them because they use the unstable compiler features `explicit_tail_calls` and `portable_simd` and therefore require nightly Rust.
 Feature `performance-nightly` enables `performance` plus those two, so it covers every optimization.
+Feature `switch-dispatch` is not part of either: it changes how `fn-ptr-conversion-dispatch` dispatches and excludes `tail-call`, so it is enabled next to `performance`:
+```sh
+cargo build --features performance,switch-dispatch
+```
 
 Most `cargo` commands accept the `--features` flag followed by a list of features to enable, e.g.
 ```sh

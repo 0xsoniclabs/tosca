@@ -6,6 +6,9 @@
 #![cfg_attr(feature = "tail-call", allow(incomplete_features))]
 #![allow(unused_crate_dependencies)]
 
+#[cfg(all(feature = "switch-dispatch", feature = "tail-call"))]
+compile_error!("`switch-dispatch` dispatches from a loop, so it excludes `tail-call`");
+
 mod evmrs;
 mod ffi;
 mod interpreter;
