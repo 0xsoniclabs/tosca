@@ -10,12 +10,12 @@ use nohash_hasher::BuildNoHashHasher;
 
 #[cfg(feature = "code-analysis-cache")]
 use crate::types::Cache;
+use crate::types::{CodeByteType, code_byte_type, u256};
 #[cfg(any(
     feature = "switch-conversion-dispatch",
     feature = "fn-ptr-conversion-dispatch"
 ))]
-use crate::types::OpFnData;
-use crate::types::{CodeByteType, code_byte_type, u256};
+use crate::types::{OpFnData, Opcode};
 
 /// This type represents a hash value in form of a u256.
 /// Because it is already a hash value there is no need to hash it again when implementing Hash.
@@ -157,8 +157,13 @@ impl<const STEPPABLE: bool> CodeAnalysis<STEPPABLE> {
 
         let mut pc = 0;
         let mut no_ops = 0;
+        // The data of the push right before the current instruction.
+        let mut pushed = None;
+        // The index and opcode of every JUMP and JUMPI right behind a push, with the pushed data.
+        let mut jumps_behind_push = Vec::new();
         while let Some(op) = code.get(pc).copied() {
             let (code_byte_type, data_len) = code_byte_type(op);
+            let pushed_before = pushed.take();
 
             pc += 1;
             match code_byte_type {
@@ -188,11 +193,17 @@ impl<const STEPPABLE: bool> CodeAnalysis<STEPPABLE> {
                     let data = u256::from_be_bytes_words(*buf[..32].as_array().unwrap());
                     entries[index].write(OpFnData::func(op, data, pc - 1));
                     index += 1;
+                    pushed = Some(data);
 
                     no_ops += data_len;
                     pc += data_len;
                 }
                 CodeByteType::Opcode => {
+                    if let Some(dest) = pushed_before
+                        && (op == Opcode::Jump as u8 || op == Opcode::JumpI as u8)
+                    {
+                        jumps_behind_push.push((index, op, dest));
+                    }
                     entries[index].write(OpFnData::func(op, u256::ZERO, pc - 1));
                     index += 1;
                 }
@@ -211,7 +222,26 @@ impl<const STEPPABLE: bool> CodeAnalysis<STEPPABLE> {
         }
 
         // SAFETY: the loop above initialized every entry the walk did not write.
-        Self(unsafe { analysis.assume_init() })
+        let mut analysis = unsafe { analysis.assume_init() };
+
+        // A jump behind a push of a jump destination becomes a static jump. Only now is it known
+        // for every pushed value whether the entry it selects is a jump destination.
+        let entries = Arc::get_mut(&mut analysis).unwrap();
+        for (index, op, dest) in jumps_behind_push {
+            let Ok(dest) = u64::try_from(dest) else {
+                continue;
+            };
+            let dest = dest as usize;
+            if entries
+                .get(dest)
+                .is_some_and(|entry| entry.code_byte_type() == CodeByteType::JumpDest)
+            {
+                let code_offset = entries[index].get_code_offset();
+                entries[index] = OpFnData::static_jump(op, dest, code_offset);
+            }
+        }
+
+        Self(analysis)
     }
 }
 
@@ -225,6 +255,12 @@ impl<const STEPPABLE: bool> Deref for CodeAnalysis<STEPPABLE> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
+    use rstest::rstest;
+
     use super::*;
     use crate::types::Opcode;
     #[cfg(any(
@@ -232,6 +268,27 @@ mod tests {
         feature = "fn-ptr-conversion-dispatch"
     ))]
     use crate::types::{OpFnData, u256};
+
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
+    const DEST: u8 = Opcode::JumpDest as u8;
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
+    const JUMP: u8 = Opcode::Jump as u8;
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
+    const JUMPI: u8 = Opcode::JumpI as u8;
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
+    const PUSH1: u8 = Opcode::Push1 as u8;
 
     #[cfg(any(
         feature = "switch-conversion-dispatch",
@@ -614,5 +671,37 @@ mod tests {
                 OpFnData::terminator(33),
             ]
         );
+    }
+
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
+    #[rstest]
+    #[case::jump_dest_ahead(&[PUSH1, 3, JUMP, DEST], 1, Some(3))]
+    #[case::jump_dest_behind(&[DEST, PUSH1, 0, JUMP], 2, Some(0))]
+    #[case::jump_i(&[PUSH1, 3, JUMPI, DEST], 1, Some(3))]
+    #[case::opcode(&[PUSH1, 2, JUMP, DEST], 1, None)]
+    #[case::push_data_that_looks_like_a_jump_dest(&[PUSH1, 4, JUMP, PUSH1, DEST], 1, None)]
+    #[case::past_the_end(&[PUSH1, 9, JUMP, DEST], 1, None)]
+    #[case::jump_dest_in_the_low_64_bits(
+        &[Opcode::Push9 as u8, 1, 0, 0, 0, 0, 0, 0, 0, 11, JUMP, DEST],
+        1,
+        None
+    )]
+    #[case::not_right_behind_the_push(&[PUSH1, 4, Opcode::Dup1 as u8, JUMP, DEST], 2, None)]
+    fn analyze_code_turns_jumps_right_behind_a_push_of_a_jump_dest_into_static_jumps(
+        #[case] code: &[u8],
+        #[case] index: usize,
+        #[case] dest: Option<usize>,
+    ) {
+        let analysis = CodeAnalysis::<false>::analyze_code(code);
+        let code_offset = analysis[index].get_code_offset();
+        let op = code[code_offset];
+        let expected = match dest {
+            Some(dest) => OpFnData::static_jump(op, dest, code_offset),
+            None => OpFnData::func(op, u256::ZERO, code_offset),
+        };
+        assert_eq!(analysis[index], expected);
     }
 }

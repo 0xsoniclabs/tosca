@@ -224,8 +224,20 @@ const fn gen_jumptable<const STEPPABLE: bool>() -> [OpFn<STEPPABLE>; 256] {
             ) => Interpreter::skip_no_ops,
             _ => Interpreter::jumptable_placeholder,
         },
-        Interpreter::jumptable_placeholder,
-        Interpreter::jumptable_placeholder,
+        std::cfg_select! {
+            any(
+                feature = "switch-conversion-dispatch",
+                feature = "fn-ptr-conversion-dispatch"
+            ) => Interpreter::jump::<true>,
+            _ => Interpreter::jumptable_placeholder,
+        },
+        std::cfg_select! {
+            any(
+                feature = "switch-conversion-dispatch",
+                feature = "fn-ptr-conversion-dispatch"
+            ) => Interpreter::jump_i::<true>,
+            _ => Interpreter::jumptable_placeholder,
+        },
         Interpreter::jumptable_placeholder,
         Interpreter::jumptable_placeholder,
         Interpreter::jumptable_placeholder,
@@ -275,8 +287,8 @@ const fn gen_jumptable<const STEPPABLE: bool>() -> [OpFn<STEPPABLE>; 256] {
         Interpreter::m_store8,
         Interpreter::s_load,
         Interpreter::sstore,
-        Interpreter::jump,
-        Interpreter::jump_i,
+        Interpreter::jump::<false>,
+        Interpreter::jump_i::<false>,
         Interpreter::pc,
         Interpreter::m_size,
         Interpreter::gas,
@@ -1828,8 +1840,9 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         next!(interpreter, pc, gas_left, stack)
     }
 
+    /// With `STATIC` the entry is a static jump, see [`Code::try_jump`].
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn jump<'a>(
+    extern "C-unwind" fn jump<'a, const STATIC: bool>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
@@ -1837,15 +1850,16 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(if STEPPABLE { 8 } else { 8 + 1 })?;
         let [dest] = stack.pop()?;
-        interpreter.code.try_jump(&mut pc, dest)?;
+        interpreter.code.try_jump::<STATIC>(&mut pc, dest)?;
         if !STEPPABLE {
             pc.next();
         }
         next!(interpreter, pc, gas_left, stack)
     }
 
+    /// With `STATIC` the entry is a static jump, see [`Code::try_jump`].
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn jump_i<'a>(
+    extern "C-unwind" fn jump_i<'a, const STATIC: bool>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
@@ -1856,7 +1870,7 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         if cond == u256::ZERO {
             pc.next();
         } else {
-            interpreter.code.try_jump(&mut pc, dest)?;
+            interpreter.code.try_jump::<STATIC>(&mut pc, dest)?;
             if !STEPPABLE {
                 gas_left.consume(1)?;
                 pc.next();

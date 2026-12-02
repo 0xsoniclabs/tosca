@@ -24,7 +24,8 @@ pub struct OpFnData<const STEPPABLE: bool> {
     /// The opcode, which the loop matches on.
     #[cfg(feature = "switch-conversion-dispatch")]
     op: u8,
-    /// The push data, or for a skip-no-ops entry the distance to the jump destination.
+    /// The push data, for a skip-no-ops entry the distance to the jump destination, or for a
+    /// static jump its jump destination.
     data: u256,
     /// The code offset of the instruction, or for padding that of the jump destination behind it.
     code_offset: u64,
@@ -61,6 +62,18 @@ impl<const STEPPABLE: bool> OpFnData<STEPPABLE> {
         std::iter::once(skip_no_ops)
             .take(count.min(1))
             .chain(std::iter::repeat_n(no_op, count.saturating_sub(1)))
+    }
+
+    /// Creates a new [`OpFnData`] for a static jump: a JUMP or JUMPI directly behind a PUSH of
+    /// the jump destination `dest`. Its handler takes the destination from the entry if it pops
+    /// `dest`, see [`crate::types::Code::try_jump`]. `op` is the opcode of the jump.
+    pub fn static_jump(op: u8, dest: usize, code_offset: usize) -> Self {
+        let op = if op == Opcode::Jump as u8 {
+            Opcode::StaticJump
+        } else {
+            Opcode::StaticJumpI
+        };
+        Self::func(op as u8, dest.into(), code_offset)
     }
 
     /// Creates a new [`OpFnData`] for a jump destination.
@@ -171,6 +184,19 @@ mod tests {
         assert_eq!(
             OpFnData::skip_no_ops_iter(count, code_offset).collect::<Vec<_>>(),
             expected
+        );
+    }
+
+    #[rstest]
+    #[case::jump(Opcode::Jump, Opcode::StaticJump)]
+    #[case::jump_i(Opcode::JumpI, Opcode::StaticJumpI)]
+    fn op_fn_data_static_jump_holds_the_static_handler_the_destination_and_the_code_offset(
+        #[case] op: Opcode,
+        #[case] static_op: Opcode,
+    ) {
+        assert_eq!(
+            OpFnData::<false>::static_jump(op as u8, 3, 2),
+            OpFnData::func(static_op as u8, 3u8.into(), 2)
         );
     }
 

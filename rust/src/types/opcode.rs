@@ -191,6 +191,16 @@ pub enum Opcode {
         feature = "fn-ptr-conversion-dispatch"
     ))]
     SkipNoOps = SHA3 + 2,
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
+    StaticJump = SHA3 + 3,
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
+    StaticJumpI = SHA3 + 4,
     Address = ADDRESS,
     Balance = BALANCE,
     Origin = ORIGIN,
