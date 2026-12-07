@@ -1,10 +1,18 @@
-#[cfg(feature = "fn-ptr-conversion-dispatch")]
+#[cfg(any(
+    feature = "switch-conversion-dispatch",
+    feature = "fn-ptr-conversion-dispatch"
+))]
 use std::ptr::NonNull;
 use std::{self, marker::PhantomData, ops::Deref};
 
-use crate::types::{CodeAnalysis, CodeByteType, FailStatus, code_analysis::AnalysisItem, u256};
 #[cfg(feature = "fn-ptr-conversion-dispatch")]
-use crate::{interpreter::OpFn, types::OpFnData};
+use crate::interpreter::OpFn;
+#[cfg(any(
+    feature = "switch-conversion-dispatch",
+    feature = "fn-ptr-conversion-dispatch"
+))]
+use crate::types::OpFnData;
+use crate::types::{CodeAnalysis, CodeByteType, FailStatus, code_analysis::AnalysisItem, u256};
 
 /// The code of a run and its analysis, which stay fixed while a [`Pc`] moves over them. Both are
 /// borrowed, the analysis from the [`CodeAnalysis`] that the caller owns, so a run can hold it by
@@ -24,7 +32,10 @@ impl<const STEPPABLE: bool> Deref for Code<'_, STEPPABLE> {
 }
 
 /// The error [`Code::get`] returns if there is no opcode at the program counter.
-#[cfg(not(feature = "fn-ptr-conversion-dispatch"))]
+#[cfg(not(any(
+    feature = "switch-conversion-dispatch",
+    feature = "fn-ptr-conversion-dispatch"
+)))]
 #[derive(Debug, PartialEq, Eq)]
 pub enum GetOpcodeError {
     /// The counter is past the end of the code.
@@ -43,7 +54,10 @@ impl<'a, const STEPPABLE: bool> Code<'a, STEPPABLE> {
     }
 
     /// Returns the opcode at `pc` or a [`GetOpcodeError`] if there is none.
-    #[cfg(not(feature = "fn-ptr-conversion-dispatch"))]
+    #[cfg(not(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    )))]
     pub fn get(&self, pc: Pc<'a, STEPPABLE>) -> Result<u8, GetOpcodeError> {
         if let Some(op) = self.code.get(pc.offset) {
             let analysis = self.code_analysis[pc.offset];
@@ -67,7 +81,10 @@ impl<'a, const STEPPABLE: bool> Code<'a, STEPPABLE> {
         };
 
         let code_byte_type = std::cfg_select! {
-            feature = "fn-ptr-conversion-dispatch" => analysis_item.code_byte_type(),
+            any(
+                feature = "switch-conversion-dispatch",
+                feature = "fn-ptr-conversion-dispatch"
+            ) => analysis_item.code_byte_type(),
             _ => *analysis_item,
         };
         if code_byte_type != CodeByteType::JumpDest {
@@ -80,7 +97,10 @@ impl<'a, const STEPPABLE: bool> Code<'a, STEPPABLE> {
     }
 
     /// Returns the `N` bytes of push data at `pc` and advances `pc` past them.
-    #[cfg(not(feature = "fn-ptr-conversion-dispatch"))]
+    #[cfg(not(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    )))]
     pub fn get_push_data<const N: usize>(&self, pc: &mut Pc<'a, STEPPABLE>) -> u256 {
         const { assert!(N > 0 && N <= 32) };
 
@@ -108,10 +128,16 @@ pub struct Pc<'a, const STEPPABLE: bool> {
     /// The current entry of the analysis. It always points at a valid entry: execution cannot
     /// advance past the terminator and jumps are bounds checked. The borrow keeps the analysis
     /// alive, and nothing mutates it.
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     entry: NonNull<OpFnData<STEPPABLE>>,
     /// The offset into the code, which [`Code`] bounds checks on every access.
-    #[cfg(not(feature = "fn-ptr-conversion-dispatch"))]
+    #[cfg(not(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    )))]
     offset: usize,
     _code: PhantomData<Code<'a, STEPPABLE>>,
 }
@@ -119,7 +145,10 @@ pub struct Pc<'a, const STEPPABLE: bool> {
 impl<'a, const STEPPABLE: bool> Pc<'a, STEPPABLE> {
     /// Creates a new [`Pc`] for the instruction at `code_offset`.
     pub fn new(code_analysis: &'a CodeAnalysis<STEPPABLE>, code_offset: usize) -> Self {
-        #[cfg(feature = "fn-ptr-conversion-dispatch")]
+        #[cfg(any(
+            feature = "switch-conversion-dispatch",
+            feature = "fn-ptr-conversion-dispatch"
+        ))]
         let code_offset = code_analysis.analysis_offset(code_offset);
         Self::at(code_analysis, code_offset)
     }
@@ -129,9 +158,15 @@ impl<'a, const STEPPABLE: bool> Pc<'a, STEPPABLE> {
     fn at(analysis: &'a [AnalysisItem<STEPPABLE>], offset: usize) -> Self {
         Self {
             // Derived from the tail of the analysis, so its provenance covers the entries ahead.
-            #[cfg(feature = "fn-ptr-conversion-dispatch")]
+            #[cfg(any(
+                feature = "switch-conversion-dispatch",
+                feature = "fn-ptr-conversion-dispatch"
+            ))]
             entry: NonNull::from(&analysis[offset..]).cast(),
-            #[cfg(not(feature = "fn-ptr-conversion-dispatch"))]
+            #[cfg(not(any(
+                feature = "switch-conversion-dispatch",
+                feature = "fn-ptr-conversion-dispatch"
+            )))]
             offset,
             _code: PhantomData,
         }
@@ -140,7 +175,10 @@ impl<'a, const STEPPABLE: bool> Pc<'a, STEPPABLE> {
     /// Returns the entry at the counter.
     // TODO: technically this method is not safe, because the invariant it relies on can be broken
     // by calling only safe public methods (calling next() until the pc is out of bounds).
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     fn entry(self) -> &'a OpFnData<STEPPABLE> {
         // SAFETY:
         // The counter always points at a valid entry (see the documentation of Pc).
@@ -156,12 +194,20 @@ impl<'a, const STEPPABLE: bool> Pc<'a, STEPPABLE> {
         self.entry().get_func()
     }
 
+    /// Returns the opcode of the entry at the counter. Like the handler with
+    /// `fn-ptr-conversion-dispatch`, there is always one to dispatch on, and it is that of
+    /// [crate::types::Opcode::Invalid] for an invalid opcode.
+    #[cfg(feature = "switch-conversion-dispatch")]
+    pub fn get(self) -> u8 {
+        self.entry().get_op()
+    }
+
     /// Advances the counter to the next entry of the analysis.
     // TODO: technically speaking, this method is not safe because it can break the invariant that
     // the pc always points to a valid analysis item.
     pub fn next(&mut self) {
         std::cfg_select! {
-            feature = "fn-ptr-conversion-dispatch" => {
+            any(feature = "switch-conversion-dispatch", feature = "fn-ptr-conversion-dispatch") => {
                 // SAFETY:
                 // next is only called for entries that do not stop execution, and every such entry
                 // is followed by another entry because the analysis ends with a terminator.
@@ -174,13 +220,19 @@ impl<'a, const STEPPABLE: bool> Pc<'a, STEPPABLE> {
     }
 
     /// Returns the push data that the current push entry holds.
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     pub fn get_push_data(self) -> u256 {
         self.entry().get_data()
     }
 
     /// Advances to the jump destination behind the no-ops, whose distance the entry holds.
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     pub fn jump_to_jumpdest(&mut self) {
         // The analysis writes the distance from a u64, so it never overflows. Unlike saturating,
         // taking the low 64 bits does not read the upper bytes.
@@ -194,7 +246,10 @@ impl<'a, const STEPPABLE: bool> Pc<'a, STEPPABLE> {
     /// Returns the code offset of the counter.
     pub fn code_offset(self) -> usize {
         std::cfg_select! {
-            feature = "fn-ptr-conversion-dispatch" => self.entry().get_code_offset(),
+            any(
+                feature = "switch-conversion-dispatch",
+                feature = "fn-ptr-conversion-dispatch"
+            ) => self.entry().get_code_offset(),
             _ => self.offset,
         }
     }
@@ -219,7 +274,10 @@ mod tests {
         assert_eq!(*Code::<false>::new(&bytes, &analysis), bytes);
     }
 
-    #[cfg(not(feature = "fn-ptr-conversion-dispatch"))]
+    #[cfg(not(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    )))]
     #[rstest]
     #[case::opcode(&[ADD], 0, Ok(ADD))]
     #[case::push(&[PUSH1, 0xff], 0, Ok(PUSH1))]
@@ -268,7 +326,10 @@ mod tests {
         assert_eq!(pc.code_offset(), code_offset + 1);
     }
 
-    #[cfg(not(feature = "fn-ptr-conversion-dispatch"))]
+    #[cfg(not(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    )))]
     #[rstest]
     #[case::one_byte(&[1, 2, 3], 0, 1, 1u8.into(), 1)]
     #[case::thirty_two_bytes(&[0xff; 40], 0, 32, u256::MAX, 32)]
@@ -302,21 +363,21 @@ mod tests {
     #[rstest]
     #[case::opcode(&[ADD], 0, 0)]
     #[cfg_attr(
-        not(feature = "fn-ptr-conversion-dispatch"),
+        not(any(feature = "switch-conversion-dispatch", feature = "fn-ptr-conversion-dispatch")),
         case::push_data_byte(&[PUSH1, 0xff], 1, 1)
     )]
     #[cfg_attr(
-        feature = "fn-ptr-conversion-dispatch",
+        any(feature = "switch-conversion-dispatch", feature = "fn-ptr-conversion-dispatch"),
         case::push_data_maps_to_the_push(&[PUSH1, 0xff], 1, 0)
     )]
     #[case::after_push_data(&[PUSH1, 0xff, ADD], 2, 2)]
     #[case::end_of_code(&[ADD], 1, 1)]
     #[cfg_attr(
-        not(feature = "fn-ptr-conversion-dispatch"),
+        not(any(feature = "switch-conversion-dispatch", feature = "fn-ptr-conversion-dispatch")),
         case::past_the_end(&[ADD], 10, 10)
     )]
     #[cfg_attr(
-        feature = "fn-ptr-conversion-dispatch",
+        any(feature = "switch-conversion-dispatch", feature = "fn-ptr-conversion-dispatch"),
         case::past_the_end_maps_to_the_terminator(&[ADD], 10, 1)
     )]
     fn pc_new_points_at_the_code_offset(
@@ -329,22 +390,29 @@ mod tests {
         assert_eq!(Pc::new(&analysis, offset).code_offset(), expected);
     }
 
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     #[rstest]
     #[case::opcode(&[ADD], 0, Opcode::Add)]
     #[case::push(&[PUSH1, 0xff], 0, Opcode::Push1)]
     #[case::jump_dest(&[DEST], 0, Opcode::JumpDest)]
     #[case::invalid(&[0xc0], 0, Opcode::Invalid)]
     #[case::terminator(&[ADD], 1, Opcode::Stop)]
-    fn pc_get_returns_the_handler_of_the_entry(
+    fn pc_get_returns_the_handler_or_opcode_of_the_entry(
         #[case] bytes: &[u8],
         #[case] offset: usize,
         #[case] expected: Opcode,
     ) {
         let cache = CodeAnalysisCache::default();
         let analysis = CodeAnalysis::new(bytes, None, &cache);
+        let pc = Pc::<false>::new(&analysis, offset);
+        #[cfg(feature = "switch-conversion-dispatch")]
+        assert_eq!(pc.get(), expected as u8);
+        #[cfg(feature = "fn-ptr-conversion-dispatch")]
         assert!(std::ptr::fn_addr_eq(
-            Pc::<false>::new(&analysis, offset).get(),
+            pc.get(),
             crate::interpreter::get_jumptable::<false>()[expected as usize]
         ));
     }
@@ -352,11 +420,11 @@ mod tests {
     #[rstest]
     #[case::opcode(&[ADD, ADD], 1)]
     #[cfg_attr(
-        not(feature = "fn-ptr-conversion-dispatch"),
+        not(any(feature = "switch-conversion-dispatch", feature = "fn-ptr-conversion-dispatch")),
         case::push(&[PUSH1, 0xff, ADD], 1)
     )]
     #[cfg_attr(
-        feature = "fn-ptr-conversion-dispatch",
+        any(feature = "switch-conversion-dispatch", feature = "fn-ptr-conversion-dispatch"),
         case::push_skips_its_data(&[PUSH1, 0xff, ADD], 2)
     )]
     fn pc_next_advances_to_the_next_entry(#[case] bytes: &[u8], #[case] expected: usize) {
@@ -367,7 +435,10 @@ mod tests {
         assert_eq!(pc.code_offset(), expected);
     }
 
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     #[rstest]
     #[case::full(&[Opcode::Push2 as u8, 1, 2, ADD], 0x0102u32.into())]
     #[case::thirty_two_bytes(&[[Opcode::Push32 as u8].as_slice(), &[0xff; 32]].concat(), u256::MAX)]
@@ -381,7 +452,10 @@ mod tests {
         assert_eq!(Pc::<false>::new(&analysis, 0).get_push_data(), expected);
     }
 
-    #[cfg(feature = "fn-ptr-conversion-dispatch")]
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
     #[test]
     fn pc_jump_to_jumpdest_skips_the_no_ops() {
         let bytes = [Opcode::Push3 as u8, 0xff, 0xff, 0xff, DEST, ADD];
@@ -391,8 +465,11 @@ mod tests {
         let mut pc = Pc::<false>::new(&analysis, 0);
         pc.next();
         pc.jump_to_jumpdest();
-        // The no-ops report the code offset of the jump dest too, so only the handler tells them
-        // apart.
+        // The no-ops report the code offset of the jump dest too, so only the handler or the opcode
+        // tells them apart.
+        #[cfg(feature = "switch-conversion-dispatch")]
+        assert_eq!(pc.get(), DEST);
+        #[cfg(feature = "fn-ptr-conversion-dispatch")]
         assert!(std::ptr::fn_addr_eq(
             pc.get(),
             crate::interpreter::get_jumptable::<false>()[DEST as usize]
@@ -403,19 +480,19 @@ mod tests {
 
     #[rstest]
     #[cfg_attr(
-        not(feature = "fn-ptr-conversion-dispatch"),
+        not(any(feature = "switch-conversion-dispatch", feature = "fn-ptr-conversion-dispatch")),
         case::one_entry_per_byte(&[PUSH1, 0xff, ADD], &[0, 1, 2, 3])
     )]
     #[cfg_attr(
-        feature = "fn-ptr-conversion-dispatch",
+        any(feature = "switch-conversion-dispatch", feature = "fn-ptr-conversion-dispatch"),
         case::push_data_has_no_entry(&[PUSH1, 0xff, ADD], &[0, 2, 3])
     )]
     #[cfg_attr(
-        feature = "fn-ptr-conversion-dispatch",
+        any(feature = "switch-conversion-dispatch", feature = "fn-ptr-conversion-dispatch"),
         case::padding_reports_the_jump_dest(&[PUSH1, 0xff, DEST], &[0, 2, 2, 3])
     )]
     #[cfg_attr(
-        feature = "fn-ptr-conversion-dispatch",
+        any(feature = "switch-conversion-dispatch", feature = "fn-ptr-conversion-dispatch"),
         case::terminator_after_zero_padded_push_data(&[Opcode::Push2 as u8, 1], &[0, 3])
     )]
     fn pc_code_offset_returns_the_code_offset_of_each_entry(
