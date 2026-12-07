@@ -6,6 +6,14 @@
 #![cfg_attr(feature = "tail-call", allow(incomplete_features))]
 #![allow(unused_crate_dependencies)]
 
+#[cfg(all(
+    feature = "fn-ptr-conversion-dispatch",
+    feature = "switch-conversion-dispatch"
+))]
+compile_error!("`fn-ptr-conversion-dispatch` and `switch-conversion-dispatch` exclude each other");
+#[cfg(all(feature = "switch-conversion-dispatch", feature = "tail-call"))]
+compile_error!("`switch-conversion-dispatch` dispatches from a loop, so it excludes `tail-call`");
+
 mod evmrs;
 mod ffi;
 mod interpreter;

@@ -32,10 +32,19 @@ performance = [
     "code-analysis-cache",
     "alloc-reuse",
     "unsafe-hints",
-    "fn-ptr-conversion-dispatch",
+    "switch-conversion-dispatch",
 ]
-# every optimization, including ones that require nightly rust
-performance-nightly = ["performance", "tail-call", "simd"]
+# the optimizations of `performance` with `fn-ptr-conversion-dispatch` and `tail-call` in place of `switch-conversion-dispatch`, plus the ones that require nightly rust
+performance-nightly = [
+    "mimalloc",
+    "hash-cache",
+    "code-analysis-cache",
+    "alloc-reuse",
+    "unsafe-hints",
+    "fn-ptr-conversion-dispatch",
+    "tail-call",
+    "simd",
+]
 
 # individual optimizations
 mimalloc = ["dep:mimalloc"]
@@ -43,6 +52,7 @@ hash-cache = ["dep:rapidhash", "dep:lru"]
 code-analysis-cache = ["dep:nohash-hasher", "dep:lru"]
 alloc-reuse = []
 unsafe-hints = []
+switch-conversion-dispatch = []
 fn-ptr-conversion-dispatch = []
 # nightly only optimizations
 tail-call = []

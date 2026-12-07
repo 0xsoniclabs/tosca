@@ -67,9 +67,9 @@ To generate code coverage for CT see [coverage.sh](./scripts/coverage.sh).
 By default, `evmrs` is build with the simplest implementation.
 All optimizations are behind feature flags.
 A list of all features can be found in the `[features]` section in [Cargo.toml](./Cargo.toml).
-For convenience there is also a feature named `performance` which enables all optimizations that build on stable Rust.
+For convenience there is also a feature named `performance` which enables all optimizations that build on stable Rust, with `switch-conversion-dispatch` as the dispatch, which excludes `fn-ptr-conversion-dispatch`.
 Features `tail-call` and `simd` are not among them because they use the unstable compiler features `explicit_tail_calls` and `portable_simd` and therefore require nightly Rust.
-Feature `performance-nightly` enables `performance` plus those two, so it covers every optimization.
+Feature `performance-nightly` enables the optimizations of `performance` plus those two, with `fn-ptr-conversion-dispatch` in place of `switch-conversion-dispatch`, which dispatches from a loop and so excludes `tail-call`.
 
 Most `cargo` commands accept the `--features` flag followed by a list of features to enable, e.g.
 ```sh
