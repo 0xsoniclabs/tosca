@@ -80,7 +80,8 @@ func TestOpCode_NumberOfOpCodes(t *testing.T) {
 		BASEFEE,                                     // London
 		PUSH0,                                       // Shanghai
 		BLOBHASH, BLOBBASEFEE, TLOAD, TSTORE, MCOPY, // Cancun, Prague
-		// TODO: CLZ // Osaka
+		CLZ, // Osaka
+		// TODO: SLOTNUM, DUPN, SWAPN, EXCHANGE // Amsterdam
 	}
 
 	for i := range 256 {
