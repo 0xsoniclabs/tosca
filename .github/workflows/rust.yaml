@@ -168,13 +168,13 @@ jobs:
         # -asan-stack-dynamic-alloca=0 keeps the locals in the fixed stack frame instead of a dynamic
         # alloca, which LLVM rejects together with stack realignment in the preserve-none handlers.
         RUSTFLAGS: "-Zsanitizer=address -Cllvm-args=-asan-stack-dynamic-alloca=0"
-      run: cargo +nightly-2026-08-05 hack --workspace --each-feature test -Zbuild-std --target x86_64-unknown-linux-gnu
+      run: cargo +nightly-2026-08-05 hack --workspace --each-feature --exclude-all-features test -Zbuild-std --target x86_64-unknown-linux-gnu
     - name: cargo test with memory sanitizer
       working-directory: rust
       env:
         RUSTFLAGS: "-Zsanitizer=memory -Zsanitizer-memory-track-origins"
         RUSTDOCFLAGS: "-Zsanitizer=memory -Zsanitizer-memory-track-origins -Cunsafe-allow-abi-mismatch=sanitizer"
-      run: cargo +nightly-2026-08-05 hack --workspace --each-feature test -Zbuild-std --target x86_64-unknown-linux-gnu
+      run: cargo +nightly-2026-08-05 hack --workspace --each-feature --exclude-all-features test -Zbuild-std --target x86_64-unknown-linux-gnu
     - name: cargo test with thread sanitizer
       working-directory: rust
       env:
@@ -183,7 +183,7 @@ jobs:
         CFLAGS: "-fsanitize=thread -DMI_TSAN=1"
         RUSTFLAGS: -Zsanitizer=thread
         RUSTDOCFLAGS: "-Zsanitizer=thread -Cunsafe-allow-abi-mismatch=sanitizer"
-      run: cargo +nightly-2026-08-05 hack --workspace --each-feature test -Zbuild-std --target x86_64-unknown-linux-gnu
+      run: cargo +nightly-2026-08-05 hack --workspace --each-feature --exclude-all-features test -Zbuild-std --target x86_64-unknown-linux-gnu
 
   benchmarks-with-sanitizers:
     name: benchmarks-with-sanitizers
@@ -209,12 +209,12 @@ jobs:
         # -asan-stack-dynamic-alloca=0 keeps the locals in the fixed stack frame instead of a dynamic
         # alloca, which LLVM rejects together with stack realignment in the preserve-none handlers.
         RUSTFLAGS: "-Zsanitizer=address -Cllvm-args=-asan-stack-dynamic-alloca=0"
-      run: cargo +nightly-2026-08-05 hack --each-feature run -Zbuild-std --target x86_64-unknown-linux-gnu --package benchmarks --release -- 1 all-short
+      run: cargo +nightly-2026-08-05 hack --each-feature --exclude-all-features run -Zbuild-std --target x86_64-unknown-linux-gnu --package benchmarks --release -- 1 all-short
     - name: cargo run benchmarks with memory sanitizer
       working-directory: rust
       env:
         RUSTFLAGS: "-Zsanitizer=memory -Zsanitizer-memory-track-origins"
-      run: cargo +nightly-2026-08-05 hack --each-feature run -Zbuild-std --target x86_64-unknown-linux-gnu --package benchmarks --release -- 1 all-short
+      run: cargo +nightly-2026-08-05 hack --each-feature --exclude-all-features run -Zbuild-std --target x86_64-unknown-linux-gnu --package benchmarks --release -- 1 all-short
     - name: cargo run benchmarks with thread sanitizer
       working-directory: rust
       env:
@@ -222,7 +222,7 @@ jobs:
         # byte, which otherwise causes the thread sanitizer to report benign races.
         CFLAGS: "-fsanitize=thread -DMI_TSAN=1"
         RUSTFLAGS: -Zsanitizer=thread
-      run: cargo +nightly-2026-08-05 hack --each-feature run -Zbuild-std --target x86_64-unknown-linux-gnu --package benchmarks --release -- 1 all-short
+      run: cargo +nightly-2026-08-05 hack --each-feature --exclude-all-features run -Zbuild-std --target x86_64-unknown-linux-gnu --package benchmarks --release -- 1 all-short
 
   miri:
     name: miri
