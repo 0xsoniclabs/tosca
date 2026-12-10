@@ -1571,12 +1571,11 @@ func TestAdapter_ReadOnlyIsSetAndResetCorrectly(t *testing.T) {
 		"readOnly":    true,
 		"notReadOnly": false,
 	}
-	recipient := tosca.Address{0x42}
 	depth := 42
 	gas := uint64(42)
 	for name, readOnly := range tests {
 		t.Run(name, func(t *testing.T) {
-			setGas := encodeReadOnlyInGas(gas, recipient, tosca.R07_Istanbul, readOnly)
+			setGas := encodeReadOnlyInGas(gas, false, readOnly)
 			gotReadOnly, unsetGas := decodeReadOnlyFromGas(depth, readOnly, setGas)
 
 			if unsetGas != gas {
@@ -1632,65 +1631,61 @@ func TestGethInterpreterAdapter_RefundShiftIsReverted(t *testing.T) {
 	}
 }
 
-func TestGethAdapter_IsPrecompiledContractDependsOnRevision(t *testing.T) {
-	tests := map[string]struct {
-		revision             tosca.Revision
-		precompiledAddresses []uint64
-	}{
-		"istanbul": {
-			revision:             tosca.R07_Istanbul,
-			precompiledAddresses: []uint64{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09},
-		},
-		"berlin": {
-			revision:             tosca.R09_Berlin,
-			precompiledAddresses: []uint64{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09},
-		},
-		"london": {
-			revision:             tosca.R10_London,
-			precompiledAddresses: []uint64{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09},
-		},
-		"paris": {
-			revision:             tosca.R11_Paris,
-			precompiledAddresses: []uint64{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09},
-		},
-		"shanghai": {
-			revision:             tosca.R12_Shanghai,
-			precompiledAddresses: []uint64{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09},
-		},
-		"cancun": {
-			revision:             tosca.R13_Cancun,
-			precompiledAddresses: []uint64{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A},
-		},
-		"prague": {
-			revision:             tosca.R14_Prague,
-			precompiledAddresses: []uint64{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11},
-		},
-		"osaka": {
-			revision:             tosca.R15_Osaka,
-			precompiledAddresses: []uint64{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x100},
-		},
-		"amsterdam": {
-			revision:             tosca.R16_Amsterdam,
-			precompiledAddresses: []uint64{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x100},
-		},
+func TestAdapter_ReadOnlyIsNotEncodedForPrecompiles(t *testing.T) {
+	for _, readOnly := range []bool{true, false} {
+		if got := encodeReadOnlyInGas(42, true, readOnly); got != 42 {
+			t.Errorf("expected the gas of a precompile call to stay 42, got %d", got)
+		}
 	}
+}
 
+type precompileStub struct{}
+
+func (precompileStub) RequiredGas([]byte) uint64  { return 100 }
+func (precompileStub) Run([]byte) ([]byte, error) { return []byte{0x01}, nil }
+func (precompileStub) Name() string               { return "STUB" }
+
+func TestRunContextAdapter_ReadOnlyCallsToPrecompilesAreCharged(t *testing.T) {
+	sha256Address := common.BytesToAddress([]byte{0x02})
+	configured := common.Address{0x5c, 0x01}
+	tests := map[string]struct {
+		address  common.Address
+		requires tosca.Gas
+	}{
+		"fork precompile":       {address: sha256Address, requires: 60 + 12},
+		"configured precompile": {address: configured, requires: 100},
+	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			slices.Sort(test.precompiledAddresses) // ensure the addresses are in ascending order
-			for i := range test.precompiledAddresses[len(test.precompiledAddresses)-1] + 256 {
-				address := uint256.NewInt(uint64(i)).Bytes20()
-				got := isPrecompiledContract(address, test.revision)
-				if slices.Contains(test.precompiledAddresses, uint64(i)) {
-					if !got {
-						t.Errorf("Address %v should be precompiled for revision %v", address, test.revision)
-					}
-				} else {
-					if got {
-						t.Errorf("Address %v should not be precompiled for revision %v", address, test.revision)
-					}
-				}
+			ctrl := gomock.NewController(t)
+			stateDb := NewMockStateDb(ctrl)
+			stateDb.EXPECT().Snapshot().Return(1).AnyTimes()
+			stateDb.EXPECT().AddBalance(test.address, gomock.Any(), gomock.Any()).AnyTimes()
+			stateDb.EXPECT().RevertToSnapshot(1).AnyTimes()
+
+			evm := geth.NewEVM(
+				geth.BlockContext{BlockNumber: big.NewInt(24)},
+				stateDb,
+				&params.ChainConfig{ChainID: big.NewInt(42), IstanbulBlock: big.NewInt(24)},
+				geth.Config{Precompiles: geth.PrecompiledContracts{configured: precompileStub{}}},
+			)
+			adapter := &runContextAdapter{evm: evm, readOnly: true}
+			parameters := tosca.CallParameters{
+				Recipient:   tosca.Address(test.address),
+				CodeAddress: tosca.Address(test.address),
+				Input:       []byte{0x01},
+				Gas:         1000,
 			}
+
+			result, err := adapter.Call(tosca.StaticCall, parameters)
+			require.NoError(t, err)
+			require.True(t, result.Success)
+			require.Equal(t, 1000-test.requires, result.GasLeft)
+
+			parameters.Gas = test.requires - 1
+			result, err = adapter.Call(tosca.StaticCall, parameters)
+			require.NoError(t, err)
+			require.False(t, result.Success, "a call with too little gas must fail")
 		})
 	}
 }
