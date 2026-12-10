@@ -260,12 +260,12 @@ type runContextAdapter struct {
 
 func (a *runContextAdapter) Call(kind tosca.CallKind, parameter tosca.CallParameters) (result tosca.CallResult, reserr error) {
 	rules := a.evm.ChainConfig().Rules(a.evm.Context.BlockNumber, a.evm.Context.Random != nil, a.evm.Context.Time)
-	revision, err := convertRevision(rules)
-	if err != nil {
+	if _, err := convertRevision(rules); err != nil {
 		return tosca.CallResult{}, fmt.Errorf("unsupported revision: %w", err)
 	}
+	isPrecompile := a.evm.IsPrecompile(common.Address(parameter.CodeAddress))
 	gas := geth.NewGasBudget(
-		encodeReadOnlyInGas(uint64(parameter.Gas), parameter.CodeAddress, revision, a.readOnly),
+		encodeReadOnlyInGas(uint64(parameter.Gas), isPrecompile, a.readOnly),
 		uint64(max(0, parameter.StateGas)))
 
 	// Documentation of the parameters can be found here: t.ly/yhxC
@@ -275,6 +275,7 @@ func (a *runContextAdapter) Call(kind tosca.CallKind, parameter tosca.CallParame
 		output         []byte
 		returnGas      geth.GasBudget
 		createdAddress tosca.Address
+		err            error
 	)
 	switch kind {
 	case tosca.Call:
@@ -332,11 +333,11 @@ func (a *runContextAdapter) Call(kind tosca.CallKind, parameter tosca.CallParame
 // on a new interpreter per transaction call (for proper) scoping
 // which is not a desired trait for Tosca interpreter implementations.
 // With this trick, this requirement is circumvented.
-func encodeReadOnlyInGas(gas uint64, recipient tosca.Address, revision tosca.Revision, readOnly bool) uint64 {
-	if !isPrecompiledContract(recipient, revision) {
-		if readOnly {
-			gas += (1 << 63)
-		}
+// Precompiles are not run by an interpreter that could decode the flag, so
+// their gas is passed on unchanged.
+func encodeReadOnlyInGas(gas uint64, isPrecompile bool, readOnly bool) uint64 {
+	if readOnly && !isPrecompile {
+		gas += (1 << 63)
 	}
 	return gas
 }
@@ -603,23 +604,4 @@ func bigIntToHash(value *big.Int) (tosca.Hash, error) {
 func bigIntToWord(value *big.Int) (tosca.Word, error) {
 	res, err := bigIntToValue(value)
 	return tosca.Word(res), err
-}
-
-func isPrecompiledContract(recipient tosca.Address, revision tosca.Revision) bool {
-	var precompiles map[common.Address]geth.PrecompiledContract
-	switch revision {
-	case tosca.R16_Amsterdam, tosca.R15_Osaka:
-		precompiles = geth.PrecompiledContractsOsaka
-	case tosca.R14_Prague:
-		precompiles = geth.PrecompiledContractsPrague
-	case tosca.R13_Cancun:
-		precompiles = geth.PrecompiledContractsCancun
-	case tosca.R12_Shanghai, tosca.R11_Paris, tosca.R10_London, tosca.R09_Berlin:
-		precompiles = geth.PrecompiledContractsBerlin
-	default: // Istanbul is the oldest revision supported by Sonic
-		precompiles = geth.PrecompiledContractsIstanbul
-	}
-
-	_, ok := precompiles[common.Address(recipient)]
-	return ok
 }
