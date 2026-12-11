@@ -41,6 +41,7 @@ type Parameters struct {
 	Static    bool
 	Depth     int
 	Gas       Gas
+	StateGas  Gas // < the state-gas reservoir, used before Gas for state-gas charges
 	Recipient Address
 	Sender    Address
 	Input     Data
@@ -127,6 +128,10 @@ type Result struct {
 	Output    Data
 	GasLeft   Gas
 	GasRefund Gas
+
+	// StateGasCharged is the net state-gas charge. Only the part the reservoir
+	// did not cover is deducted from GasLeft, see SplitStateGasCharge.
+	StateGasCharged Gas
 }
 
 // Data represents the input or output of contract invocations.
@@ -134,6 +139,16 @@ type Data []byte
 
 // Gas represents the type used to represent the Gas values.
 type Gas int64
+
+// SplitStateGasCharge splits a state-gas charge into the part paid from the
+// reservoir and the part taken from regular gas. A net refund, a negative
+// charge, is attributed to the reservoir.
+func SplitStateGasCharge(reservoir, charged Gas) (fromReservoir, fromGas Gas) {
+	if charged <= reservoir {
+		return charged, 0
+	}
+	return reservoir, charged - reservoir
+}
 
 // Snapshot is a type used to represent a snapshot of the world state in a
 // transaction context.
@@ -166,6 +181,7 @@ type CallParameters struct {
 	Value       Value   // < ignored by static calls, considered to be 0
 	Input       Data
 	Gas         Gas
+	StateGas    Gas  // < the state-gas reservoir forwarded to the call
 	Salt        Hash // < only relevant for CREATE2 calls
 	CodeAddress Address
 }
@@ -176,6 +192,8 @@ type CallResult struct {
 	GasRefund      Gas
 	CreatedAddress Address // < only meaningful for CREATE and CREATE2
 	Success        bool    // false if the execution ended in a revert, true otherwise
+
+	StateGasCharged Gas // < see Result.StateGasCharged
 }
 
 // Revision is an enumeration for EVM specification revisions (aka. Hard-Forks).
