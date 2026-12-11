@@ -35,8 +35,8 @@ func init() {
 type gethVm struct{}
 
 // Defines the newest supported revision for this interpreter implementation.
-// Amsterdam lacks EIP-8024 and EIP-7843, and the CT specification does not
-// price state access per EIP-8038 yet.
+// Amsterdam is excluded because the CT specification does not model it yet:
+// it lacks EIP-8024 and EIP-7843 and does not price state access per EIP-8038.
 const newestSupportedRevision = tosca.R15_Osaka
 
 func (m *gethVm) Run(parameters tosca.Parameters) (tosca.Result, error) {

@@ -51,6 +51,10 @@ func TestGethAdapter_StateGasChargeIsSplitOverTheReservoir(t *testing.T) {
 			reservoir: 0, charged: 300,
 			wantState: 0, wantSpilled: 300, wantUsedState: 300,
 		},
+		"net refund refills the reservoir": {
+			reservoir: 500, charged: -40,
+			wantState: 540, wantSpilled: 0, wantUsedState: -40,
+		},
 	}
 
 	for name, test := range tests {

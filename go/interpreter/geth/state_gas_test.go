@@ -15,13 +15,9 @@ import (
 
 	"github.com/0xsoniclabs/tosca/go/ct/st"
 	"github.com/0xsoniclabs/tosca/go/ct/utils"
-	"github.com/0xsoniclabs/tosca/go/geth_adapter"
 	"github.com/0xsoniclabs/tosca/go/tosca"
 	"github.com/0xsoniclabs/tosca/go/tosca/vm"
-	geth_common "github.com/ethereum/go-ethereum/common"
-	geth_vm "github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
-	"go.uber.org/mock/gomock"
 )
 
 const (
@@ -118,67 +114,6 @@ func runStoringInterpreter(t *testing.T, gas, reservoir tosca.Gas) (tosca.Result
 	return run(parameters)
 }
 
-func TestCtAdapter_InterceptedCallsCarryTheStateDimension(t *testing.T) {
-	const (
-		gas       = 1000
-		reservoir = 500
-	)
-
-	tests := map[string]struct {
-		charged     tosca.Gas
-		wantState   uint64
-		wantSpilled uint64
-	}{
-		"nothing charged":   {charged: 0, wantState: reservoir, wantSpilled: 0},
-		"partial charge":    {charged: 200, wantState: 300, wantSpilled: 0},
-		"reservoir used up": {charged: reservoir, wantState: 0, wantSpilled: 0},
-		"borrowing gas":     {charged: 700, wantState: 0, wantSpilled: 200},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			context := tosca.NewMockRunContext(ctrl)
-
-			context.EXPECT().Call(tosca.DelegateCall, gomock.Any()).DoAndReturn(
-				func(_ tosca.CallKind, parameter tosca.CallParameters) (tosca.CallResult, error) {
-					if got, want := parameter.StateGas, tosca.Gas(reservoir); got != want {
-						t.Errorf("unexpected reservoir forwarded, wanted %d, got %d", want, got)
-					}
-					return tosca.CallResult{
-						Success:         true,
-						GasLeft:         parameter.Gas,
-						StateGasCharged: test.charged,
-					}, nil
-				})
-
-			interceptor := &callInterceptor{
-				parameters: tosca.Parameters{Context: context},
-				stateDb:    geth_adapter.NewStateDB(context),
-			}
-
-			entry := geth_vm.NewGasBudget(gas, reservoir)
-			_, left, err := interceptor.DelegateCall(nil, geth_common.Address{}, geth_common.Address{}, nil, entry)
-			if err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-
-			if got, want := left.ExecutionGas, uint64(gas); got != want {
-				t.Errorf("unexpected regular gas left, wanted %d, got %d", want, got)
-			}
-			if got, want := left.StateGas, test.wantState; got != want {
-				t.Errorf("unexpected reservoir left, wanted %d, got %d", want, got)
-			}
-			if got, want := left.Spilled, test.wantSpilled; got != want {
-				t.Errorf("unexpected borrowed regular gas, wanted %d, got %d", want, got)
-			}
-			if got, want := left.UsedStateGas, int64(test.charged); got != want {
-				t.Errorf("unexpected state gas used, wanted %d, got %d", want, got)
-			}
-		})
-	}
-}
-
 func TestGeth_RevertRefundsStateGasAndTheGasBorrowedForIt(t *testing.T) {
 	const gas = tosca.Gas(200_000)
 
@@ -198,6 +133,7 @@ func TestGeth_RevertRefundsStateGasAndTheGasBorrowedForIt(t *testing.T) {
 
 	parameters := utils.ToVmParameters(state)
 	parameters.Gas = gas
+	parameters.StateGas = sstoreStateCost / 2
 
 	result, err := run(parameters)
 	if err != nil {
