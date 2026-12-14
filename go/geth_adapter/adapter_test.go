@@ -1172,7 +1172,8 @@ func TestGethAdapter_CallForwardsToTheRightKind(t *testing.T) {
 	codeAddress := common.Address{0x44}
 	input := []byte{0x01, 0x02, 0x03}
 	gas := uint64(1000)
-	gasBudget := geth.NewGasBudget(gas, 0)
+	stateGas := uint64(500)
+	gasBudget := geth.NewGasBudget(gas, stateGas)
 	value := uint256.NewInt(100)
 	salt := uint256.NewInt(200)
 
@@ -1241,6 +1242,7 @@ func TestGethAdapter_CallForwardsToTheRightKind(t *testing.T) {
 				Sender:      tosca.Address(sender),
 				Input:       input,
 				Gas:         tosca.Gas(gas),
+				StateGas:    tosca.Gas(stateGas),
 				Value:       tosca.NewValue(value.Uint64()),
 				Salt:        tosca.Hash(tosca.NewValue(salt.Uint64())),
 				CodeAddress: tosca.Address(codeAddress),

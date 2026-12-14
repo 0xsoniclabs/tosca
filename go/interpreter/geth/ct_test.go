@@ -22,8 +22,8 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-func TestCallInterceptor_ForwardsExecutionGasAndReturnsStateGasUnchanged(t *testing.T) {
-	const executionGas, stateGas, gasLeft = 1000, 300, 400
+func TestCallInterceptor_ForwardsBothGasDimensionsAndReturnsTheLeftover(t *testing.T) {
+	const executionGas, stateGas, gasLeft, stateGasCharged = 1000, 300, 400, 500
 
 	me := geth_common.Address{1}
 	target := geth_common.Address{2}
@@ -67,7 +67,14 @@ func TestCallInterceptor_ForwardsExecutionGasAndReturnsStateGasUnchanged(t *test
 						if params.Gas != executionGas {
 							t.Errorf("unexpected gas forwarded, wanted %d, got %d", executionGas, params.Gas)
 						}
-						return tosca.CallResult{GasLeft: gasLeft, Success: success}, nil
+						if params.StateGas != stateGas {
+							t.Errorf("unexpected state gas forwarded, wanted %d, got %d", stateGas, params.StateGas)
+						}
+						return tosca.CallResult{
+							GasLeft:         gasLeft,
+							StateGasCharged: stateGasCharged,
+							Success:         success,
+						}, nil
 					})
 
 				interceptor := &callInterceptor{
@@ -75,7 +82,13 @@ func TestCallInterceptor_ForwardsExecutionGasAndReturnsStateGasUnchanged(t *test
 					stateDb:    geth_adapter.NewStateDB(context),
 				}
 				got := intercept(interceptor, geth_vm.NewGasBudget(executionGas, stateGas))
-				if want := geth_vm.NewGasBudget(gasLeft, stateGas); got != want {
+				want := geth_vm.GasBudget{
+					ExecutionGas: gasLeft,
+					StateGas:     0,
+					UsedStateGas: stateGasCharged,
+					Spilled:      stateGasCharged - stateGas,
+				}
+				if got != want {
 					t.Errorf("unexpected gas budget, wanted %v, got %v", want, got)
 				}
 			})
