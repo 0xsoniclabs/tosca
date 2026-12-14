@@ -41,6 +41,16 @@ func TestStack_NewStackWithSize(t *testing.T) {
 	}
 }
 
+func TestStack_NewStackWithSizeSurvivesReleasedEmptyStacks(t *testing.T) {
+	state := NewState(NewCode([]byte{}))
+	state.Release()
+	stack := NewStackWithSize(MaxStackSize)
+	defer stack.Release()
+	if want, got := MaxStackSize, stack.Size(); want != got {
+		t.Errorf("unexpected stack size, want %v, got %v", want, got)
+	}
+}
+
 func TestStack_Clone(t *testing.T) {
 	stack := NewStack(NewU256(42))
 	clone := stack.Clone()

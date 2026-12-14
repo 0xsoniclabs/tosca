@@ -48,6 +48,10 @@ func NewStackWithSize(size int) *Stack {
 	if MaxStackSize < size {
 		panic("Warning: maximal stack size exceeded")
 	}
+	// Released stacks need not come from the pool, e.g. the empty one of NewState.
+	if cap(stack.stack) < MaxStackSize {
+		stack.stack = make([]U256, MaxStackSize)
+	}
 	stack.stack = stack.stack[:size]
 	return stack
 }
