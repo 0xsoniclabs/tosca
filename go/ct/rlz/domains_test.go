@@ -522,6 +522,22 @@ func TestDomain_SamplesKnownValues(t *testing.T) {
 				math.MinInt64, -1, 0, 1, 255, 256, 257, math.MaxInt64, 22, 23, 24,
 			},
 		},
+		"gas-samples": {
+			got:  gasDomain{}.Samples(42),
+			want: []tosca.Gas{0, 200, st.MaxGasUsedByCt, 41, 42, 43},
+		},
+		"gas-samples-clamped": {
+			got:  gasDomain{}.Samples(0),
+			want: []tosca.Gas{0, 200, st.MaxGasUsedByCt, 1},
+		},
+		"signed-gas-samples": {
+			got:  signedGasDomain.Samples(-42),
+			want: []tosca.Gas{-st.MaxGasUsedByCt, -200, 0, 200, st.MaxGasUsedByCt, -43, -42, -41},
+		},
+		"signed-gas-samples-clamped": {
+			got:  signedGasDomain.Samples(-st.MaxGasUsedByCt),
+			want: []tosca.Gas{-st.MaxGasUsedByCt, -200, 0, 200, st.MaxGasUsedByCt, -st.MaxGasUsedByCt + 1},
+		},
 		"delegation-designator-samples": {
 			got:  DelegationDesignatorDomain{}.Samples(NoDelegationDesignation),
 			want: []DelegationDesignatorState{NoDelegationDesignation, WarmDelegationDesignation, ColdDelegationDesignation},

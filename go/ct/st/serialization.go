@@ -62,6 +62,8 @@ type stateSerializable struct {
 	Pc                    uint16
 	Gas                   tosca.Gas
 	GasRefund             tosca.Gas
+	StateGas              tosca.Gas
+	StateGasCharged       tosca.Gas
 	Code                  Bytes
 	Stack                 []U256
 	Memory                Bytes
@@ -149,6 +151,8 @@ func newStateSerializableFromState(state *State) *stateSerializable {
 		Pc:                    state.Pc,
 		Gas:                   state.Gas,
 		GasRefund:             state.GasRefund,
+		StateGas:              state.StateGas,
+		StateGasCharged:       state.StateGasCharged,
 		Code:                  NewBytes(state.Code.code),
 		Stack:                 slices.Clone(state.Stack.stack),
 		Memory:                NewBytes(state.Memory.mem),
@@ -194,6 +198,8 @@ func (s *stateSerializable) deserialize() *State {
 	state.Pc = s.Pc
 	state.Gas = s.Gas
 	state.GasRefund = s.GasRefund
+	state.StateGas = s.StateGas
+	state.StateGasCharged = s.StateGasCharged
 	state.Stack = NewStack(slices.Clone(s.Stack)...)
 	state.Memory = NewMemory(s.Memory.ToBytes()...)
 

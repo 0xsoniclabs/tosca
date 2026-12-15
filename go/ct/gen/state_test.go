@@ -249,6 +249,138 @@ func TestStateGenerator_AddGasLowerUpperBoundIsEnforced(t *testing.T) {
 }
 
 ////////////////////////////////////////////////////////////
+// State-Gas Reservoir
+
+func TestStateGenerator_StateGasIsZeroBeforeAmsterdam(t *testing.T) {
+	rnd := rand.New(0)
+	for revision := MinRevision; revision < tosca.R16_Amsterdam; revision++ {
+		generator := NewStateGenerator()
+		generator.SetRevision(revision)
+		state, err := generator.Generate(rnd)
+		if err != nil {
+			t.Fatalf("failed to generate state: %v", err)
+		}
+		if state.StateGas != 0 || state.StateGasCharged != 0 {
+			t.Errorf("unexpected state gas in %v, got reservoir %d, charged %d",
+				revision, state.StateGas, state.StateGasCharged)
+		}
+	}
+}
+
+func TestStateGenerator_NonZeroStateGasIsUnsatisfiableBeforeAmsterdam(t *testing.T) {
+	tests := map[string]func(*StateGenerator){
+		"reservoir": func(g *StateGenerator) { g.AddStateGasLowerBound(1) },
+		"borrowed":  func(g *StateGenerator) { g.AddStateGasUpperBound(-1) },
+	}
+	for name, restrict := range tests {
+		t.Run(name, func(t *testing.T) {
+			generator := NewStateGenerator()
+			generator.SetRevision(tosca.R15_Osaka)
+			restrict(generator)
+			if _, err := generator.Generate(rand.New(0)); !errors.Is(err, ErrUnsatisfiable) {
+				t.Errorf("unsatisfiable constraint not detected, got %v", err)
+			}
+		})
+	}
+}
+
+func TestStateGenerator_NonZeroStateGasSelectsAmsterdamFromRevisionRange(t *testing.T) {
+	tests := map[string]func(*StateGenerator){
+		"reservoir": func(g *StateGenerator) { g.AddStateGasLowerBound(1) },
+		"borrowed":  func(g *StateGenerator) { g.AddStateGasUpperBound(-1) },
+		"set":       func(g *StateGenerator) { g.SetStateGas(42) },
+	}
+	for name, restrict := range tests {
+		t.Run(name, func(t *testing.T) {
+			generator := NewStateGenerator()
+			generator.AddRevisionBounds(MinRevision, tosca.R16_Amsterdam)
+			restrict(generator)
+			rnd := rand.New(0)
+			for range 20 {
+				state, err := generator.Generate(rnd)
+				if err != nil {
+					t.Fatalf("failed to generate state: %v", err)
+				}
+				if state.Revision != tosca.R16_Amsterdam {
+					t.Errorf("unexpected revision %v for state gas %d", state.Revision, state.StateGas)
+				}
+			}
+		})
+	}
+}
+
+func TestStateGenerator_ZeroStateGasKeepsTheRevisionRange(t *testing.T) {
+	generator := NewStateGenerator()
+	generator.AddRevisionBounds(MinRevision, tosca.R16_Amsterdam)
+	generator.SetStateGas(0)
+	rnd := rand.New(0)
+	for range 50 {
+		state, err := generator.Generate(rnd)
+		if err != nil {
+			t.Fatalf("failed to generate state: %v", err)
+		}
+		if state.Revision < tosca.R16_Amsterdam {
+			return
+		}
+	}
+	t.Errorf("expected a revision before Amsterdam")
+}
+
+func TestStateGenerator_SetStateGasIsEnforced(t *testing.T) {
+	rnd := rand.New(0)
+	for _, reservoir := range []tosca.Gas{-st.MaxGasUsedByCt, -42, 0, 42, st.MaxGasUsedByCt} {
+		generator := NewStateGenerator()
+		generator.SetRevision(tosca.R16_Amsterdam)
+		generator.SetStateGas(reservoir)
+		state, err := generator.Generate(rnd)
+		if err != nil {
+			t.Fatalf("failed to generate state: %v", err)
+		}
+		if want, got := reservoir, state.StateGas; want != got {
+			t.Errorf("unexpected reservoir, wanted %d, got %d", want, got)
+		}
+	}
+}
+
+func TestStateGenerator_StateGasBoundsAreEnforced(t *testing.T) {
+	for _, lower := range []tosca.Gas{-44, 42} {
+		generator := NewStateGenerator()
+		generator.SetRevision(tosca.R16_Amsterdam)
+		generator.AddStateGasLowerBound(lower)
+		generator.AddStateGasUpperBound(lower + 2)
+		state, err := generator.Generate(rand.New(0))
+		if err != nil {
+			t.Fatalf("failed to generate state: %v", err)
+		}
+		if got := state.StateGas; got < lower || got > lower+2 {
+			t.Errorf("bounds not enforced, wanted a value in [%d,%d], got %d", lower, lower+2, got)
+		}
+	}
+}
+
+func TestStateGenerator_EntryReservoirIsNeverNegative(t *testing.T) {
+	generator := NewStateGenerator()
+	generator.SetRevision(tosca.R16_Amsterdam)
+	rnd := rand.New(0)
+	seenReservoir, seenBorrowed, seenRefund := false, false, false
+	for range 100 {
+		state, err := generator.Generate(rnd)
+		if err != nil {
+			t.Fatalf("failed to generate state: %v", err)
+		}
+		if state.StateGas+state.StateGasCharged < 0 {
+			t.Fatalf("reservoir %d and charge %d imply a negative entry reservoir", state.StateGas, state.StateGasCharged)
+		}
+		seenReservoir = seenReservoir || state.StateGas > 0
+		seenBorrowed = seenBorrowed || state.StateGas < 0
+		seenRefund = seenRefund || state.StateGasCharged < 0
+	}
+	if !seenReservoir || !seenBorrowed || !seenRefund {
+		t.Errorf("expected a filled reservoir, borrowed gas and a net refund, got %t, %t and %t", seenReservoir, seenBorrowed, seenRefund)
+	}
+}
+
+////////////////////////////////////////////////////////////
 // Gas Refund Counter
 
 func TestStateGenerator_SetGasRefundIsEnforced(t *testing.T) {
@@ -434,6 +566,7 @@ func TestStateGenerator_ClonesAreIndependent(t *testing.T) {
 	clone1.SetRevision(tosca.R10_London)
 	clone1.SetGas(5)
 	clone1.SetGasRefund(6)
+	clone1.SetStateGas(9)
 	clone1.SetCodeOperation(20, vm.ADD)
 	clone1.AddStackSizeLowerBound(2)
 	clone1.AddStackSizeUpperBound(200)
@@ -447,6 +580,7 @@ func TestStateGenerator_ClonesAreIndependent(t *testing.T) {
 	clone2.SetRevision(tosca.R09_Berlin)
 	clone2.SetGas(7)
 	clone2.SetGasRefund(8)
+	clone2.SetStateGas(-10)
 	clone2.SetCodeOperation(30, vm.ADD)
 	clone2.AddStackSizeLowerBound(3)
 	clone2.AddStackSizeUpperBound(300)
@@ -477,6 +611,7 @@ func TestStateGenerator_ClonesAreIndependent(t *testing.T) {
 		"selfAddress=0x0100000000000000000000000000000000000000",
 		"gas=5",
 		"gasRefund=6",
+		"stateGas=9",
 		"code={op[20]=ADD}",
 		"stack={2≤size≤200}",
 		"memory={}",
@@ -498,6 +633,7 @@ func TestStateGenerator_ClonesAreIndependent(t *testing.T) {
 		"selfAddress=0x0200000000000000000000000000000000000000",
 		"gas=7",
 		"gasRefund=8",
+		"stateGas=-10",
 		"code={op[30]=ADD}",
 		"stack={3≤size≤300}",
 		"memory={}",
@@ -523,6 +659,7 @@ func TestStateGenerator_CloneCanBeUsedToResetBuilder(t *testing.T) {
 		"pc-bind":           {modify: func(gen *StateGenerator) { gen.BindPc("PC") }},
 		"gas":               {modify: func(gen *StateGenerator) { gen.SetGas(5) }},
 		"gasRefund":         {modify: func(gen *StateGenerator) { gen.SetGasRefund(6) }},
+		"stateGas":          {modify: func(gen *StateGenerator) { gen.SetStateGas(7) }},
 		"bind-value":        {modify: func(gen *StateGenerator) { gen.BindValue(Variable("x"), NewU256(12)) }},
 		"code":              {modify: func(gen *StateGenerator) { gen.SetCodeOperation(20, vm.ADD) }},
 		"stack":             {modify: func(gen *StateGenerator) { gen.AddStackSizeLowerBound(2); gen.AddStackSizeUpperBound(200) }},

@@ -23,10 +23,11 @@ func TestCallJournal_CallMovesFutureToPastCall(t *testing.T) {
 	journal := NewCallJournal()
 
 	journal.Future = []FutureCall{{
-		Success:   true,
-		Output:    common.NewBytes([]byte{1, 2, 3}),
-		GasCosts:  5,
-		GasRefund: 2,
+		Success:         true,
+		Output:          common.NewBytes([]byte{1, 2, 3}),
+		GasCosts:        5,
+		GasRefund:       2,
+		StateGasCharged: -3,
 	}}
 
 	res := journal.Call(tosca.StaticCall, tosca.CallParameters{
@@ -35,6 +36,7 @@ func TestCallJournal_CallMovesFutureToPastCall(t *testing.T) {
 		Value:       tosca.Value{3},
 		Input:       []byte{4, 5},
 		Gas:         6,
+		StateGas:    9,
 		Salt:        tosca.Hash{7},
 		CodeAddress: tosca.Address{8},
 	})
@@ -55,6 +57,10 @@ func TestCallJournal_CallMovesFutureToPastCall(t *testing.T) {
 		t.Errorf("unexpected refund gas, wanted %d, got %d", want, got)
 	}
 
+	if want, got := tosca.Gas(-3), res.StateGasCharged; want != got {
+		t.Errorf("unexpected state gas charged, wanted %d, got %d", want, got)
+	}
+
 	if len(journal.Past) != 1 {
 		t.Fatalf("no past call was recorded")
 	}
@@ -65,6 +71,7 @@ func TestCallJournal_CallMovesFutureToPastCall(t *testing.T) {
 		Input:       common.NewBytes([]byte{4, 5}),
 		Value:       tosca.Value{3},
 		Gas:         tosca.Gas(6),
+		StateGas:    tosca.Gas(9),
 		CodeAddress: tosca.Address{8},
 	}
 
@@ -73,6 +80,32 @@ func TestCallJournal_CallMovesFutureToPastCall(t *testing.T) {
 			"failed to record past call, wanted %v, got %v, diff %v",
 			want, got, want.Diff(&got),
 		)
+	}
+}
+
+func TestCallJournal_StateGasChargedIsCoveredByReservoirAndConsumedGas(t *testing.T) {
+	tests := map[string]struct {
+		gasCosts, charged, want tosca.Gas
+	}{
+		"net refund":            {gasCosts: 5, charged: -50, want: -50},
+		"covered by reservoir":  {gasCosts: 5, charged: 9, want: 9},
+		"covered by gas":        {gasCosts: 5, charged: 14, want: 14},
+		"exceeding both":        {gasCosts: 5, charged: 15, want: 14},
+		"exceeding without gas": {gasCosts: 0, charged: 15, want: 9},
+		"all gas consumed":      {gasCosts: 100, charged: 50, want: 29},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			journal := NewCallJournal()
+			journal.Future = []FutureCall{{
+				GasCosts:        test.gasCosts,
+				StateGasCharged: test.charged,
+			}}
+			res := journal.Call(tosca.Call, tosca.CallParameters{Gas: 20, StateGas: 9})
+			if got := res.StateGasCharged; got != test.want {
+				t.Errorf("unexpected state gas charged, wanted %d, got %d", test.want, got)
+			}
+		})
 	}
 }
 
@@ -164,6 +197,7 @@ func TestPastCall_EqualDetectsDifferences(t *testing.T) {
 		"input":        {func(c *PastCall) { c.Input = common.NewBytes([]byte{1, 2, 3}) }},
 		"value":        {func(c *PastCall) { c.Value[0]++ }},
 		"gas":          {func(c *PastCall) { c.Gas++ }},
+		"state gas":    {func(c *PastCall) { c.StateGas++ }},
 		"code address": {func(c *PastCall) { c.CodeAddress[0]++ }},
 	}
 
@@ -189,6 +223,7 @@ func TestPastCall_DiffDetectsDifferences(t *testing.T) {
 		"input":        {func(c *PastCall) { c.Input = common.NewBytes([]byte{1, 2, 3}) }},
 		"value":        {func(c *PastCall) { c.Value[0]++ }},
 		"gas":          {func(c *PastCall) { c.Gas++ }},
+		"state gas":    {func(c *PastCall) { c.StateGas++ }},
 		"code address": {func(c *PastCall) { c.CodeAddress[0]++ }},
 	}
 
@@ -213,10 +248,11 @@ func TestFutureCall_EqualDetectsDifferences(t *testing.T) {
 	tests := map[string]struct {
 		modify func(c *FutureCall)
 	}{
-		"success":   {func(c *FutureCall) { c.Success = true }},
-		"gas costs": {func(c *FutureCall) { c.GasCosts++ }},
-		"refund":    {func(c *FutureCall) { c.GasRefund++ }},
-		"output":    {func(c *FutureCall) { c.Output = common.NewBytes([]byte{1, 2, 3}) }},
+		"success":           {func(c *FutureCall) { c.Success = true }},
+		"gas costs":         {func(c *FutureCall) { c.GasCosts++ }},
+		"refund":            {func(c *FutureCall) { c.GasRefund++ }},
+		"state gas charged": {func(c *FutureCall) { c.StateGasCharged++ }},
+		"output":            {func(c *FutureCall) { c.Output = common.NewBytes([]byte{1, 2, 3}) }},
 	}
 
 	for name, test := range tests {
@@ -235,10 +271,11 @@ func TestFutureCall_DiffDetectsDifferences(t *testing.T) {
 	tests := map[string]struct {
 		modify func(c *FutureCall)
 	}{
-		"success":   {func(c *FutureCall) { c.Success = true }},
-		"gas costs": {func(c *FutureCall) { c.GasCosts++ }},
-		"refund":    {func(c *FutureCall) { c.GasRefund++ }},
-		"output":    {func(c *FutureCall) { c.Output = common.NewBytes([]byte{1, 2, 3}) }},
+		"success":           {func(c *FutureCall) { c.Success = true }},
+		"gas costs":         {func(c *FutureCall) { c.GasCosts++ }},
+		"refund":            {func(c *FutureCall) { c.GasRefund++ }},
+		"state gas charged": {func(c *FutureCall) { c.StateGasCharged++ }},
+		"output":            {func(c *FutureCall) { c.Output = common.NewBytes([]byte{1, 2, 3}) }},
 	}
 
 	for name, test := range tests {

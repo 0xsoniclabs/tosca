@@ -171,6 +171,45 @@ func (gas) String() string {
 func (gas) ToSmt() SmtTerm { return SmtTerm{Term: "gas"} }
 
 ////////////////////////////////////////////////////////////
+// State-Gas Reservoir
+
+type stateGas struct{}
+
+// StateGas is the signed state-gas reservoir, see st.State.StateGas.
+func StateGas() Expression[tosca.Gas] {
+	return stateGas{}
+}
+
+func (stateGas) Property() Property { return Property("stateGas") }
+
+func (stateGas) Domain() Domain[tosca.Gas] { return signedGasDomain }
+
+func (stateGas) Eval(s *st.State) (tosca.Gas, error) {
+	return s.StateGas, nil
+}
+
+func (stateGas) Restrict(kind RestrictionKind, amount tosca.Gas, generator *gen.StateGenerator) {
+	switch kind {
+	case RestrictLess:
+		generator.AddStateGasUpperBound(amount - 1)
+	case RestrictLessEqual:
+		generator.AddStateGasUpperBound(amount)
+	case RestrictEqual:
+		generator.SetStateGas(amount)
+	case RestrictGreaterEqual:
+		generator.AddStateGasLowerBound(amount)
+	case RestrictGreater:
+		generator.AddStateGasLowerBound(amount + 1)
+	}
+}
+
+func (stateGas) String() string {
+	return "StateGas"
+}
+
+func (stateGas) ToSmt() SmtTerm { return SmtTerm{Term: "stateGas"} }
+
+////////////////////////////////////////////////////////////
 // SelfAddress - the address of the called contract
 
 type selfAddress struct{}

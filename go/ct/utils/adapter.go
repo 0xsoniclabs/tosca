@@ -55,6 +55,7 @@ func ToVmParameters(state *st.State) tosca.Parameters {
 		Static:      state.ReadOnly,
 		Depth:       0,
 		Gas:         tosca.Gas(state.Gas),
+		StateGas:    max(0, state.StateGas),
 		Recipient:   tosca.Address(state.CallContext.AccountAddress),
 		Sender:      tosca.Address(state.CallContext.CallerAddress),
 		Input:       state.CallData.ToBytes(),

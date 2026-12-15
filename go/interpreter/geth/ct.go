@@ -44,6 +44,8 @@ func (a ctAdapter) StepN(state *st.State, numSteps int) (*st.State, error) {
 	evm, contract, stateDb := createGethInterpreterContext(parameters)
 	defer evm.Release()
 	stateDb.SetRefund(uint64(state.GasRefund))
+	contract.Gas.UsedStateGas = int64(state.StateGasCharged)
+	contract.Gas.Spilled = uint64(max(0, -state.StateGas))
 
 	evm.CallInterceptor = &callInterceptor{parameters, stateDb, state.ReadOnly}
 
@@ -78,6 +80,8 @@ func (a ctAdapter) StepN(state *st.State, numSteps int) (*st.State, error) {
 
 	state.Gas = tosca.Gas(contract.Gas.ExecutionGas)
 	state.GasRefund = tosca.Gas(stateDb.GetRefund())
+	state.StateGas = tosca.Gas(contract.Gas.StateGas) - tosca.Gas(contract.Gas.Spilled)
+	state.StateGasCharged = tosca.Gas(contract.Gas.UsedStateGas)
 	state.Stack = convertGethStackToCtStack(&interpreterState, state.Stack)
 	state.Memory = convertGethMemoryToCtMemory(&interpreterState)
 	state.LastCallReturnData = common.NewBytes(interpreterState.LastCallReturnData)

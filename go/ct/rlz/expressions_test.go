@@ -201,6 +201,57 @@ func TestExpression_GasConstraints(t *testing.T) {
 	}
 }
 
+func TestExpression_StateGasEval(t *testing.T) {
+	state := st.NewState(st.NewCode([]byte{}))
+	for _, want := range []tosca.Gas{-42, 0, 42} {
+		state.StateGas = want
+		if got, err := StateGas().Eval(state); err != nil || got != want {
+			t.Errorf("unexpected reservoir, wanted %d, got %d (err: %v)", want, got, err)
+		}
+	}
+}
+
+func TestExpression_StateGasRestrict(t *testing.T) {
+	kinds := map[RestrictionKind]func(got, amount tosca.Gas) bool{
+		RestrictLess:         func(got, amount tosca.Gas) bool { return got < amount },
+		RestrictLessEqual:    func(got, amount tosca.Gas) bool { return got <= amount },
+		RestrictEqual:        func(got, amount tosca.Gas) bool { return got == amount },
+		RestrictGreaterEqual: func(got, amount tosca.Gas) bool { return got >= amount },
+		RestrictGreater:      func(got, amount tosca.Gas) bool { return got > amount },
+	}
+	for _, amount := range []tosca.Gas{-42, 42} {
+		for kind, holds := range kinds {
+			t.Run(fmt.Sprintf("%v/%d", kind, amount), func(t *testing.T) {
+				generator := gen.NewStateGenerator()
+				generator.SetRevision(tosca.R16_Amsterdam)
+				StateGas().Restrict(kind, amount, generator)
+				state, err := generator.Generate(rand.New(0))
+				if err != nil {
+					t.Fatalf("state generation failed: %v", err)
+				}
+				if got := state.StateGas; !holds(got, amount) {
+					t.Errorf("generator was not restricted by expression, got %d", got)
+				}
+			})
+		}
+	}
+}
+
+func TestExpression_StateGasTestCasesIncludeBorrowedGas(t *testing.T) {
+	rule := Rule{Condition: Lt(StateGas(), 1000)}
+	seenBorrowed := false
+	err := rule.EnumerateTestCases(rand.New(0), func(state *st.State) ConsumerResult {
+		seenBorrowed = seenBorrowed || state.StateGas < 0
+		return ConsumeContinue
+	})
+	if err != nil {
+		t.Fatalf("failed to enumerate test cases: %v", err)
+	}
+	if !seenBorrowed {
+		t.Errorf("expected a test case with borrowed gas")
+	}
+}
+
 func TestExpression_OpEval(t *testing.T) {
 	state := st.NewState(st.NewCode([]byte{byte(vm.STOP), byte(vm.STOP), byte(vm.ADD)}))
 	state.Pc = 2
@@ -341,6 +392,7 @@ func TestExpression_Property(t *testing.T) {
 		got  Property
 		want string
 	}{
+		{StateGas().Property(), "stateGas"},
 		{ReadOnly().Property(), "readOnly"},
 		{Param(0).Property(), "param[0]"},
 		{Constant(NewU256(42)).Property(), "constant(42)"},

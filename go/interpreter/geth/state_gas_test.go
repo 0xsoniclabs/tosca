@@ -11,13 +11,19 @@
 package geth
 
 import (
+	"fmt"
 	"testing"
 
+	"github.com/0xsoniclabs/tosca/go/ct/common"
+	"github.com/0xsoniclabs/tosca/go/ct/gen"
+	"github.com/0xsoniclabs/tosca/go/ct/rlz"
+	"github.com/0xsoniclabs/tosca/go/ct/spc"
 	"github.com/0xsoniclabs/tosca/go/ct/st"
 	"github.com/0xsoniclabs/tosca/go/ct/utils"
 	"github.com/0xsoniclabs/tosca/go/tosca"
 	"github.com/0xsoniclabs/tosca/go/tosca/vm"
 	"github.com/ethereum/go-ethereum/params"
+	"pgregory.net/rand"
 )
 
 const (
@@ -112,6 +118,72 @@ func runStoringInterpreter(t *testing.T, gas, reservoir tosca.Gas) (tosca.Result
 	parameters.StateGas = reservoir
 
 	return run(parameters)
+}
+
+// StepN rejects Amsterdam, but geth hands the reservoir to nested calls and
+// takes it back in every revision, so Osaka states with a reservoir cover it.
+func TestCtAdapter_NestedCallsHandleTheReservoirAsSpecified(t *testing.T) {
+	ops := []vm.OpCode{vm.CALL, vm.CALLCODE, vm.DELEGATECALL, vm.STATICCALL, vm.CREATE, vm.CREATE2}
+	results := map[string]st.FutureCall{
+		"failure":      {GasCosts: 1000},
+		"charge":       {Success: true, GasCosts: 1000, StateGasCharged: 300},
+		"small refund": {Success: true, GasCosts: 1000, StateGasCharged: -50},
+		"large refund": {Success: true, GasCosts: 1000, StateGasCharged: -300},
+	}
+
+	for _, op := range ops {
+		condition := rlz.And(
+			rlz.IsRevision(tosca.R15_Osaka),
+			rlz.Eq(rlz.Status(), st.Running),
+			rlz.Eq(rlz.Op(rlz.Pc()), op),
+			rlz.Eq(rlz.ReadOnly(), false),
+		)
+		for i := range 7 {
+			param := common.NewU256(0)
+			if i == 0 && op != vm.CREATE && op != vm.CREATE2 {
+				param = common.NewU256(10_000) // < the gas forwarded by a call
+			}
+			condition = rlz.And(condition, rlz.Eq(rlz.Param(i), param))
+		}
+
+		for _, stateGas := range []tosca.Gas{-100, 0, 100} {
+			for name, result := range results {
+				t.Run(fmt.Sprintf("%v/stateGas=%d/%s", op, stateGas, name), func(t *testing.T) {
+					generator := gen.NewStateGenerator()
+					condition.Restrict(generator)
+					state, err := generator.Generate(rand.New(0))
+					if err != nil {
+						t.Fatalf("failed to generate a constrained state: %v", err)
+					}
+					defer state.Release()
+					state.Gas = 100_000
+					state.StateGas = stateGas
+					state.StateGasCharged = 500
+					state.CallJournal.Future = []st.FutureCall{result}
+
+					rules := spc.Spec.GetRulesFor(state)
+					if len(rules) == 0 {
+						t.Fatalf("no rule matches the generated state")
+					}
+					want := state.Clone()
+					defer want.Release()
+					rules[0].Effect.Apply(want)
+					if len(want.CallJournal.Past) != 1 {
+						t.Fatalf("rule %v made no nested call", rules[0].Name)
+					}
+
+					got, err := NewConformanceTestingTarget().StepN(state.Clone(), 1)
+					if err != nil {
+						t.Fatalf("failed to step: %v", err)
+					}
+					defer got.Release()
+					if !want.Eq(got) {
+						t.Errorf("geth deviates from rule %v: %v", rules[0].Name, want.Diff(got))
+					}
+				})
+			}
+		}
+	}
 }
 
 func TestGeth_RevertRefundsStateGasAndTheGasBorrowedForIt(t *testing.T) {
