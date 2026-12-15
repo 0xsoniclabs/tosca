@@ -44,8 +44,7 @@ impl PartialOrd<u64> for Gas {
 }
 
 impl Gas {
-    /// The most gas a run can have: 48 bits, so that it fits into one word with the size of the
-    /// stack. A run that starts with more is rejected.
+    /// The most gas a run can have: 48 bits. A run that starts with more is rejected.
     ///
     /// No real run comes close. Sonic gives a transaction at most its block gas limit, 5e9, and
     /// Ethereum at most 2^24 (EIP-7825); a nested call gets less than its caller. Only RPC calls on
