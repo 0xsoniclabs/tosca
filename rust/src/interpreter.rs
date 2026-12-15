@@ -17,25 +17,17 @@
 //!
 //! # Return value
 //!
-//! Without `tail-call` every handler returns its state to the loop, so its result has to fit into
-//! two registers: the program counter and a [`GasAndSize`], the gas counter and the stack size
-//! packed into one word. The stack size takes 16 bits, which leaves 48 for the gas counter, hence
-//! [`Gas::MAX`].
+//! A handler returns the program counter, the gas counter and the stack, an [`OpFnResult`] of four
+//! words that goes through memory. With `switch-conversion-dispatch` the handlers are inlined into
+//! the loop, so the state stays in registers, and with `tail-call` only the handler that ends the
+//! chain returns. A loop that calls the handlers through the jump table or the function pointers
+//! of `fn-ptr-conversion-dispatch` passes the state through memory once per operation.
 //!
 //! # Calling conventions
 //!
 //! With `tail-call` the handlers use `extern "rust-preserve-none"`, which leaves no register
-//! callee-saved, so a handler saves nothing before its tail call. It returns values like the Rust
-//! convention, an [`OpFnResult`] through memory, but only the handler that ends the chain returns.
-//!
-//! Without `tail-call` they use `extern "C-unwind"`: the Rust convention returns a `Result` with
-//! data in `Err` through memory whatever its size, the C convention returns its 16 bytes in two
-//! registers. Only Rust calls the handlers, so their Rust types never cross into C. [`FailStatus`]
-//! is a full word because, as a one-byte enum, LLVM assembles the second return register byte by
-//! byte.
-//!
-//! The handlers are spelled `extern "C-unwind"`, and the `preserve_none` attribute rewrites that
-//! with `tail-call`.
+//! callee-saved, so a handler saves nothing before its tail call. The `preserve_none` attribute
+//! gives them that convention; without `tail-call` they use the Rust convention.
 //!
 //! # Ending a run
 //!
@@ -43,9 +35,6 @@
 //! `Interpreter::exit` when its operation ends the run. In the loop `Ok` means going on, so `exit`
 //! parks the final state in the [`Interpreter`] and returns `Err(Exit::Stopped)`, which keeps one
 //! test per operation. A failure is `Err(Exit::Failed(_))`.
-
-// See "Calling conventions" above.
-#![cfg_attr(not(feature = "tail-call"), allow(improper_ctypes_definitions))]
 
 use std::{
     cmp::min,
@@ -64,8 +53,8 @@ use evmc_vm::{
 use crate::types::GetOpcodeError;
 use crate::{
     types::{
-        Code, CodeAnalysis, ExecStatus, ExecutionContextTrait, FailStatus, GasAndSize,
-        LastCallReturnData, Memory, Observer, Pc, Stack, StackBuffer, hash_cache::HashCache, u256,
+        Code, CodeAnalysis, ExecStatus, ExecutionContextTrait, FailStatus, LastCallReturnData,
+        Memory, Observer, Pc, Stack, StackBuffer, hash_cache::HashCache, u256,
     },
     utils::{Gas, GasRefund, SliceExt, check_min_revision, check_not_read_only, word_size},
 };
@@ -85,9 +74,9 @@ impl From<FailStatus> for Exit {
     }
 }
 
-/// The return type of the handlers: the program counter and, packed into one word, the gas counter
-/// and the size of the stack. The error ends the run, see [`Exit`].
-type OpFnResult<'a, const STEPPABLE: bool> = Result<(Pc<'a, STEPPABLE>, GasAndSize), Exit>;
+/// The return type of the handlers: the program counter, the gas counter and the stack. The error
+/// ends the run, see [`Exit`].
+type OpFnResult<'a, const STEPPABLE: bool> = Result<(Pc<'a, STEPPABLE>, Gas, Stack<'a>), Exit>;
 
 /// The signature of a handler. With `tail-call` the handlers use the `rust-preserve-none` calling
 /// convention.
@@ -97,23 +86,21 @@ pub type OpFn<const STEPPABLE: bool> =
         &mut Interpreter<'a, STEPPABLE>,
         Pc<'a, STEPPABLE>,
         Gas,
-        Stack<'_>,
+        Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE>;
-/// The signature of a handler. Without `tail-call` the handlers use the `C-unwind` calling
-/// convention.
+/// The signature of a handler. Without `tail-call` the handlers use the Rust calling convention.
 #[cfg(not(feature = "tail-call"))]
-pub type OpFn<const STEPPABLE: bool> = for<'a> extern "C-unwind" fn(
+pub type OpFn<const STEPPABLE: bool> = for<'a> fn(
     &mut Interpreter<'a, STEPPABLE>,
     Pc<'a, STEPPABLE>,
     Gas,
-    Stack<'_>,
+    Stack<'a>,
 ) -> OpFnResult<'a, STEPPABLE>;
 
-/// Gives a handler the `rust-preserve-none` calling convention of [`OpFn`] with `tail-call`, in
-/// place of the `C-unwind` calling convention it has without.
+/// Gives a handler the `rust-preserve-none` calling convention of [`OpFn`] with `tail-call`.
 #[cfg(feature = "tail-call")]
 macro_rules! preserve_none {
-    attr() ($(#[$attr:meta])* $vis:vis extern "C-unwind" fn $($rest:tt)*) => {
+    attr() ($(#[$attr:meta])* $vis:vis fn $($rest:tt)*) => {
         $(#[$attr])* $vis extern "rust-preserve-none" fn $($rest)*
     };
 }
@@ -133,18 +120,18 @@ macro_rules! next {
 macro_rules! next {
     ($interpreter:expr, $pc:expr, $gas_left:expr, $stack:expr) => {{
         let _ = $interpreter;
-        return Ok(($pc, GasAndSize::new($gas_left, $stack)));
+        return Ok(($pc, $gas_left, $stack));
     }};
 }
 
-/// Dispatches the opcode `$op` with a `match` whose arms call the entries of the jump table by
-/// name. The compiler inlines them, so the loop reaches a handler with one indirect jump and
-/// leaves it with a jump back, where the jump table needs an indirect call and a return.
+/// Matches on the opcode `$op` with one arm per opcode, which binds `$handler` to the entry of the
+/// jump table under the opcode and evaluates `$arm`. A handler called by name is inlined, so the
+/// loop reaches it with one indirect jump, where the jump table needs an indirect call and a return.
 #[cfg(feature = "switch-conversion-dispatch")]
 macro_rules! switch_dispatch {
-    ($op:expr, $interpreter:expr, $pc:expr, $gas_left:expr, $stack:expr) => {
+    ($op:expr, $handler:ident => $arm:expr) => {
         switch_dispatch!(
-            $op, $interpreter, $pc, $gas_left, $stack;
+            $op, $handler => $arm;
             0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
             16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31
             32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47
@@ -163,14 +150,12 @@ macro_rules! switch_dispatch {
             240 241 242 243 244 245 246 247 248 249 250 251 252 253 254 255
         )
     };
-    ($op:expr, $interpreter:expr, $pc:expr, $gas_left:expr, $stack:expr; $($opcode:literal)+) => {
+    ($op:expr, $handler:ident => $arm:expr; $($opcode:literal)+) => {
         match $op {
-            $($opcode => (const { gen_jumptable::<STEPPABLE>()[$opcode] })(
-                $interpreter,
-                $pc,
-                $gas_left,
-                $stack,
-            ),)+
+            $($opcode => {
+                let $handler = const { gen_jumptable::<STEPPABLE>()[$opcode] };
+                $arm
+            })+
         }
     };
 }
@@ -485,15 +470,15 @@ pub struct Interpreter<'a, const STEPPABLE: bool> {
     pub last_call_return_data: LastCallReturnData<'a>,
     pub steps: Option<i32>,
     pub hash_cache: &'a HashCache,
-    pub parked: Parked<'a, STEPPABLE>,
-    pub stack: Option<&'a mut StackBuffer>,
+    pub parked: Option<Parked<'a, STEPPABLE>>,
 }
 
-/// The program counter, the gas counter and the size of the stack while the handlers do not run.
+/// The program counter, the gas counter and the stack while the handlers do not run.
 #[derive(Debug)]
 pub struct Parked<'a, const STEPPABLE: bool> {
     pc: Pc<'a, STEPPABLE>,
-    state: GasAndSize,
+    gas_left: Gas,
+    stack: Stack<'a>,
 }
 
 impl<'a> Interpreter<'a, false> {
@@ -521,11 +506,11 @@ impl<'a> Interpreter<'a, false> {
             last_call_return_data: LastCallReturnData::Slice(&[]),
             steps: None,
             hash_cache,
-            parked: Parked {
+            parked: Some(Parked {
                 pc: Pc::new(code_analysis, 0),
-                state: GasAndSize::new(Gas::new(message.gas)?, Stack::empty(stack_buffer)),
-            },
-            stack: Some(stack_buffer),
+                gas_left: Gas::new(message.gas)?,
+                stack: Stack::empty(stack_buffer),
+            }),
         })
     }
 }
@@ -550,7 +535,7 @@ impl<'a> Interpreter<'a, true> {
     ) -> Result<Self, FailStatus> {
         let mut stack = Stack::empty(stack_buffer);
         stack.reset_to(init_stack);
-        let state = GasAndSize::new(Gas::new(message.gas)?, stack);
+        let gas_left = Gas::new(message.gas)?;
         memory.reset_to(init_memory);
         Ok(Self {
             exec_status: ExecStatus::Running,
@@ -564,11 +549,11 @@ impl<'a> Interpreter<'a, true> {
             last_call_return_data: LastCallReturnData::Slice(last_call_return_data),
             steps,
             hash_cache,
-            parked: Parked {
+            parked: Some(Parked {
                 pc: Pc::new(code_analysis, pc),
-                state,
-            },
-            stack: Some(stack_buffer),
+                gas_left,
+                stack,
+            }),
         })
     }
 }
@@ -581,21 +566,23 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         O: Observer<STEPPABLE>,
         R: From<Self> + From<FailStatus>,
     {
-        let stack_buffer = self.stack.take().expect("only a run takes the stack");
-        let mut pc = self.parked.pc;
-        // Packed like the handlers return it and unpacked into their arguments, so that the test of
-        // their result closes the loop.
-        let mut state = self.parked.state;
-        let mut fail = None;
+        let Parked {
+            mut pc,
+            mut gas_left,
+            mut stack,
+        } = self
+            .parked
+            .take()
+            .expect("only a run takes the parked state");
         // A handler that ends the run parks its final state and returns an error, like one that
         // fails; the loop parks the state itself when it ends the run.
-        loop {
+        let exit = loop {
             if STEPPABLE {
                 match &mut self.steps {
                     None => (),
                     Some(0) => {
-                        self.park(pc, state);
-                        break;
+                        self.park(pc, gas_left, stack);
+                        break Exit::Stopped;
                     }
                     Some(steps) => *steps -= 1,
                 }
@@ -614,39 +601,37 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
                 Err(GetOpcodeError::OutOfRange) => {
                     std::hint::cold_path();
                     self.exec_status = ExecStatus::Stopped;
-                    self.park(pc, state);
-                    break;
+                    self.park(pc, gas_left, stack);
+                    break Exit::Stopped;
                 }
                 Err(GetOpcodeError::Invalid) => {
                     std::hint::cold_path();
-                    fail = Some(FailStatus::InvalidInstruction);
-                    break;
+                    break Exit::Failed(FailStatus::InvalidInstruction);
                 }
             };
-            let stack = Stack::new(stack_buffer, state);
-            let gas_left = state.gas();
             observer.pre_op(&self, pc, &gas_left, &stack);
             let result = std::cfg_select! {
-                feature = "switch-conversion-dispatch" => {
-                    switch_dispatch!(op, &mut self, pc, gas_left, stack)
-                }
+                // Every arm tests the result of its own handler, so that the state of an inlined
+                // handler stays in registers; a test shared by all arms passes it through memory.
+                feature = "switch-conversion-dispatch" => Ok(switch_dispatch!(op, handler => {
+                    match handler(&mut self, pc, gas_left, stack) {
+                        Ok(next) => next,
+                        Err(exit) => break exit,
+                    }
+                })),
                 feature = "fn-ptr-conversion-dispatch" => op(&mut self, pc, gas_left, stack),
                 _ => get_jumptable()[op as usize](&mut self, pc, gas_left, stack),
             };
-            (pc, state) = match result {
+            (pc, gas_left, stack) = match result {
                 Ok(next) => next,
                 Err(exit) => {
                     std::hint::cold_path();
-                    if let Exit::Failed(err) = exit {
-                        fail = Some(err);
-                    }
-                    break;
+                    break exit;
                 }
             };
-            observer.post_op(&self, pc, &state.gas(), &Stack::new(stack_buffer, state));
-        }
-        self.stack = Some(stack_buffer);
-        if let Some(err) = fail {
+            observer.post_op(&self, pc, &gas_left, &stack);
+        };
+        if let Exit::Failed(err) = exit {
             std::hint::cold_path();
             return err.into();
         }
@@ -662,39 +647,36 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         R: From<Self> + From<FailStatus>,
     {
         observer.log("feature \"tail-call\" does not support logging".into());
-        // The chain hands back the final state when it runs out of steps or code; an operation that
-        // ends the run parks it itself.
-        let stack_buffer = self.stack.take().expect("only a run takes the stack");
-        let stack = Stack::new(stack_buffer, self.parked.state);
-        let pc = self.parked.pc;
-        let gas_left = self.parked.state.gas();
-        let result = Self::next(&mut self, pc, gas_left, stack);
-        self.stack = Some(stack_buffer);
-        match result {
-            Ok((pc, state)) => self.park(pc, state),
-            Err(Exit::Failed(err)) => {
-                std::hint::cold_path();
-                return err.into();
-            }
-            Err(Exit::Stopped) => (),
+        // The chain parks its final state when it ends the run, see `next` and `exit`.
+        let Parked {
+            pc,
+            gas_left,
+            stack,
+        } = self
+            .parked
+            .take()
+            .expect("only a run takes the parked state");
+        if let Err(Exit::Failed(err)) = Self::next(&mut self, pc, gas_left, stack) {
+            std::hint::cold_path();
+            return err.into();
         }
         self.into()
     }
 
-    /// Dispatches the operation at `pc` as a tail call, or ends the chain when the run is out of
-    /// steps or code.
+    /// Dispatches the operation at `pc` as a tail call, or parks the state and ends the run when it
+    /// is out of steps or code.
     #[cfg(feature = "tail-call")]
     #[inline(always)]
     extern "rust-preserve-none" fn next(
         interpreter: &mut Interpreter<'i, STEPPABLE>,
         pc: Pc<'i, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'i>,
     ) -> OpFnResult<'i, STEPPABLE> {
         if STEPPABLE {
             match &mut interpreter.steps {
                 None => (),
-                Some(0) => return Ok((pc, GasAndSize::new(gas_left, stack))),
+                Some(0) => return interpreter.exit(pc, gas_left, stack),
                 Some(steps) => *steps -= 1,
             }
         }
@@ -708,7 +690,7 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
                 Err(GetOpcodeError::OutOfRange) => {
                     std::hint::cold_path();
                     interpreter.exec_status = ExecStatus::Stopped;
-                    Ok((pc, GasAndSize::new(gas_left, stack)))
+                    interpreter.exit(pc, gas_left, stack)
                 }
                 Err(GetOpcodeError::Invalid) => {
                     std::hint::cold_path();
@@ -718,9 +700,13 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         }
     }
 
-    /// Parks the program counter, the gas counter and the size of the stack for after the run.
-    fn park(&mut self, pc: Pc<'i, STEPPABLE>, state: GasAndSize) {
-        self.parked = Parked { pc, state };
+    /// Parks the program counter, the gas counter and the stack for after the run.
+    fn park(&mut self, pc: Pc<'i, STEPPABLE>, gas_left: Gas, stack: Stack<'i>) {
+        self.parked = Some(Parked {
+            pc,
+            gas_left,
+            stack,
+        });
     }
 
     /// Ends the handler of an operation that ends the run: parks the final state and stops the run.
@@ -729,19 +715,19 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         &mut self,
         pc: Pc<'i, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'i>,
     ) -> OpFnResult<'i, STEPPABLE> {
-        self.park(pc, GasAndSize::new(gas_left, stack));
+        self.park(pc, gas_left, stack);
         Err(Exit::Stopped)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
     #[cold]
-    pub extern "C-unwind" fn jumptable_placeholder<'a>(
+    pub fn jumptable_placeholder<'a>(
         _interpreter: &mut Interpreter<'a, STEPPABLE>,
         _pc: Pc<'a, STEPPABLE>,
         _gas_left: Gas,
-        _stack: Stack<'_>,
+        _stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         Err(Exit::Failed(FailStatus::Failure))
     }
@@ -801,11 +787,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         feature = "switch-conversion-dispatch",
         feature = "fn-ptr-conversion-dispatch"
     ))]
-    pub extern "C-unwind" fn no_op<'a>(
+    pub fn no_op<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         pc.next();
         next!(interpreter, pc, gas_left, stack)
@@ -816,11 +802,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         feature = "switch-conversion-dispatch",
         feature = "fn-ptr-conversion-dispatch"
     ))]
-    pub extern "C-unwind" fn skip_no_ops<'a>(
+    pub fn skip_no_ops<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         pc.jump_to_jumpdest();
         if !STEPPABLE {
@@ -831,99 +817,99 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn stop<'a>(
+    fn stop<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         interpreter.exec_status = ExecStatus::Stopped;
         interpreter.exit(pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn add<'a>(
+    fn add<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, u256::add, 3)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn mul<'a>(
+    fn mul<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, u256::mul, 5)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn sub<'a>(
+    fn sub<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, u256::sub, 3)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn div<'a>(
+    fn div<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, u256::div, 5)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn s_div<'a>(
+    fn s_div<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, u256::sdiv, 5)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn mod_<'a>(
+    fn mod_<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, u256::rem, 5)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn s_mod<'a>(
+    fn s_mod<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, u256::srem, 5)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn add_mod<'a>(
+    fn add_mod<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(8)?;
         let (push_location, [denominator, value2, value1]) = stack.pop_with_location()?;
@@ -933,11 +919,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn mul_mod<'a>(
+    fn mul_mod<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(8)?;
         let (push_location, [denominator, fac2, fac1]) = stack.pop_with_location()?;
@@ -947,11 +933,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn exp<'a>(
+    fn exp<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(10)?;
         let (push_location, [exp, value]) = stack.pop_with_location()?;
@@ -962,44 +948,44 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn sign_extend<'a>(
+    fn sign_extend<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, u256::signextend, 5)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn lt<'a>(
+    fn lt<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, |lhs, rhs| lhs < rhs, 3)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn gt<'a>(
+    fn gt<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, |lhs, rhs| lhs > rhs, 3)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn s_lt<'a>(
+    fn s_lt<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) =
             Self::binary_op(pc, gas_left, stack, |lhs, rhs| lhs.slt(&rhs), 3)?;
@@ -1007,11 +993,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn s_gt<'a>(
+    fn s_gt<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) =
             Self::binary_op(pc, gas_left, stack, |lhs, rhs| lhs.sgt(&rhs), 3)?;
@@ -1019,22 +1005,22 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn eq<'a>(
+    fn eq<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, |lhs, rhs| lhs == rhs, 3)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn is_zero<'a>(
+    fn is_zero<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) =
             Self::unary_op(pc, gas_left, stack, |value| value == u256::ZERO, 3)?;
@@ -1042,55 +1028,55 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn and<'a>(
+    fn and<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, u256::bitand, 3)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn or<'a>(
+    fn or<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, u256::bitor, 3)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn xor<'a>(
+    fn xor<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, u256::bitxor, 3)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn not<'a>(
+    fn not<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::unary_op(pc, gas_left, stack, u256::not, 3)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn byte<'a>(
+    fn byte<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) =
             Self::binary_op(pc, gas_left, stack, |offset, value| value.byte(offset), 3)?;
@@ -1098,11 +1084,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn shl<'a>(
+    fn shl<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) =
             Self::binary_op(pc, gas_left, stack, |shift, value| value << shift, 3)?;
@@ -1110,11 +1096,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn shr<'a>(
+    fn shr<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) =
             Self::binary_op(pc, gas_left, stack, |shift, value| value >> shift, 3)?;
@@ -1122,11 +1108,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn sar<'a>(
+    fn sar<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) =
             Self::binary_op(pc, gas_left, stack, |shift, value| value.sar(shift), 3)?;
@@ -1134,11 +1120,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn clz<'a>(
+    fn clz<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         check_min_revision(Revision::EVMC_OSAKA, interpreter.revision)?;
         let (pc, gas_left, stack) =
@@ -1147,11 +1133,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn sha3<'a>(
+    fn sha3<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(30)?;
         let (push_location, [len, offset]) = stack.pop_with_location()?;
@@ -1168,11 +1154,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn address<'a>(
+    fn address<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::push_value_op(
             interpreter,
@@ -1186,11 +1172,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn balance<'a>(
+    fn balance<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         if interpreter.revision < Revision::EVMC_BERLIN {
             gas_left.consume(700)?;
@@ -1204,11 +1190,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn origin<'a>(
+    fn origin<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::push_value_op(
             interpreter,
@@ -1222,11 +1208,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn caller<'a>(
+    fn caller<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::push_value_op(
             interpreter,
@@ -1240,11 +1226,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn call_value<'a>(
+    fn call_value<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::push_value_op(
             interpreter,
@@ -1258,11 +1244,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn call_data_load<'a>(
+    fn call_data_load<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(3)?;
         let (push_location, [offset]) = stack.pop_with_location()?;
@@ -1285,11 +1271,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn call_data_size<'a>(
+    fn call_data_size<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::push_value_op(
             interpreter,
@@ -1303,11 +1289,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn push0<'a>(
+    fn push0<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         check_min_revision(Revision::EVMC_SHANGHAI, interpreter.revision)?;
         let (pc, gas_left, stack) =
@@ -1316,11 +1302,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn call_data_copy<'a>(
+    fn call_data_copy<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(3)?;
         let [len, offset, dest_offset] = stack.pop()?;
@@ -1339,11 +1325,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn code_size<'a>(
+    fn code_size<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::push_value_op(
             interpreter,
@@ -1357,11 +1343,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn code_copy<'a>(
+    fn code_copy<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(3)?;
         let [len, offset, dest_offset] = stack.pop()?;
@@ -1380,11 +1366,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn gas_price<'a>(
+    fn gas_price<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::push_value_op(
             interpreter,
@@ -1398,11 +1384,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn ext_code_size<'a>(
+    fn ext_code_size<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         if interpreter.revision < Revision::EVMC_BERLIN {
             gas_left.consume(700)?;
@@ -1416,11 +1402,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn ext_code_copy<'a>(
+    fn ext_code_copy<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         if interpreter.revision < Revision::EVMC_BERLIN {
             gas_left.consume(700)?;
@@ -1449,11 +1435,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn return_data_size<'a>(
+    fn return_data_size<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::push_value_op(
             interpreter,
@@ -1467,11 +1453,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn return_data_copy<'a>(
+    fn return_data_copy<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(3)?;
         let [len, offset, dest_offset] = stack.pop()?;
@@ -1497,11 +1483,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn ext_code_hash<'a>(
+    fn ext_code_hash<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         if interpreter.revision < Revision::EVMC_BERLIN {
             gas_left.consume(700)?;
@@ -1515,11 +1501,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn block_hash<'a>(
+    fn block_hash<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(20)?;
         let (push_location, [block_number]) = stack.pop_with_location()?;
@@ -1542,11 +1528,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn coinbase<'a>(
+    fn coinbase<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::push_value_op(
             interpreter,
@@ -1560,11 +1546,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn timestamp<'a>(
+    fn timestamp<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::push_value_op(
             interpreter,
@@ -1584,11 +1570,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn number<'a>(
+    fn number<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::push_value_op(
             interpreter,
@@ -1608,11 +1594,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn prev_randao<'a>(
+    fn prev_randao<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::push_value_op(
             interpreter,
@@ -1626,11 +1612,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn gas_limit<'a>(
+    fn gas_limit<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::push_value_op(
             interpreter,
@@ -1650,11 +1636,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn chain_id<'a>(
+    fn chain_id<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::push_value_op(
             interpreter,
@@ -1668,11 +1654,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn self_balance<'a>(
+    fn self_balance<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         check_min_revision(Revision::EVMC_ISTANBUL, interpreter.revision)?;
         gas_left.consume(5)?;
@@ -1684,11 +1670,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn base_fee<'a>(
+    fn base_fee<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         check_min_revision(Revision::EVMC_LONDON, interpreter.revision)?;
         let (pc, gas_left, stack) = Self::push_value_op(
@@ -1703,11 +1689,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn blob_hash<'a>(
+    fn blob_hash<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         check_min_revision(Revision::EVMC_CANCUN, interpreter.revision)?;
         gas_left.consume(3)?;
@@ -1725,11 +1711,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn blob_base_fee<'a>(
+    fn blob_base_fee<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         check_min_revision(Revision::EVMC_CANCUN, interpreter.revision)?;
         let (pc, gas_left, stack) = Self::push_value_op(
@@ -1744,11 +1730,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn pop<'a>(
+    fn pop<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(2)?;
         let [_] = stack.pop()?;
@@ -1757,11 +1743,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn m_load<'a>(
+    fn m_load<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(3)?;
         let (push_location, [offset]) = stack.pop_with_location()?;
@@ -1772,11 +1758,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn m_store<'a>(
+    fn m_store<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(3)?;
         let [value, offset] = stack.pop()?;
@@ -1787,11 +1773,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn m_store8<'a>(
+    fn m_store8<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(3)?;
         let [value, offset] = stack.pop()?;
@@ -1803,11 +1789,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn s_load<'a>(
+    fn s_load<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         if interpreter.revision < Revision::EVMC_BERLIN {
             gas_left.consume(800)?;
@@ -1829,11 +1815,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn jump<'a>(
+    fn jump<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(if STEPPABLE { 8 } else { 8 + 1 })?;
         let [dest] = stack.pop()?;
@@ -1845,11 +1831,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn jump_i<'a>(
+    fn jump_i<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(10)?;
         let [cond, dest] = stack.pop()?;
@@ -1866,11 +1852,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn pc<'a>(
+    fn pc<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(2)?;
         stack.push(pc.code_offset())?;
@@ -1879,11 +1865,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn m_size<'a>(
+    fn m_size<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) = Self::push_value_op(
             interpreter,
@@ -1897,11 +1883,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn gas<'a>(
+    fn gas<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(2)?;
         stack.push(gas_left.as_u64())?;
@@ -1910,11 +1896,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn jump_dest<'a>(
+    fn jump_dest<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        stack: Stack<'_>,
+        stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(1)?;
         pc.next();
@@ -1922,11 +1908,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn t_load<'a>(
+    fn t_load<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         check_min_revision(Revision::EVMC_CANCUN, interpreter.revision)?;
         gas_left.consume(100)?;
@@ -1940,11 +1926,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn t_store<'a>(
+    fn t_store<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         check_min_revision(Revision::EVMC_CANCUN, interpreter.revision)?;
         check_not_read_only(interpreter.message)?;
@@ -1960,11 +1946,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn m_copy<'a>(
+    fn m_copy<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         check_min_revision(Revision::EVMC_CANCUN, interpreter.revision)?;
         gas_left.consume(3)?;
@@ -1977,11 +1963,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn return_<'a>(
+    fn return_<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let [len, offset] = stack.pop()?;
         let len = u64::try_from(len).map_err(|_| FailStatus::OutOfGas)?;
@@ -1994,11 +1980,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn revert<'a>(
+    fn revert<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let [len, offset] = stack.pop()?;
         let len = u64::try_from(len).map_err(|_| FailStatus::OutOfGas)?;
@@ -2012,21 +1998,21 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
     #[cold]
-    extern "C-unwind" fn invalid<'a>(
+    fn invalid<'a>(
         _interpreter: &mut Interpreter<'a, STEPPABLE>,
         _pc: Pc<'a, STEPPABLE>,
         _gas_left: Gas,
-        _stack: Stack<'_>,
+        _stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         Err(Exit::Failed(FailStatus::InvalidInstruction))
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn self_destruct<'a>(
+    fn self_destruct<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         check_not_read_only(interpreter.message)?;
         gas_left.consume(5_000)?;
@@ -2061,11 +2047,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn sstore<'a>(
+    fn sstore<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         check_not_read_only(interpreter.message)?;
 
@@ -2119,11 +2105,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn push<'a, const N: usize>(
+    fn push<'a, const N: usize>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(3)?;
         std::cfg_select! {
@@ -2140,11 +2126,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn dup<'a, const N: usize>(
+    fn dup<'a, const N: usize>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(3)?;
         stack.dup::<N>()?;
@@ -2153,11 +2139,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn swap<'a, const N: usize>(
+    fn swap<'a, const N: usize>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(3)?;
         stack.swap_with_top::<N>()?;
@@ -2166,11 +2152,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn log<'a, const N: usize>(
+    fn log<'a, const N: usize>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         check_not_read_only(interpreter.message)?;
         gas_left.consume(375)?;
@@ -2198,11 +2184,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn create_or_create2<'a, const CREATE2: bool>(
+    fn create_or_create2<'a, const CREATE2: bool>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(32_000)?;
         check_not_read_only(interpreter.message)?;
@@ -2285,11 +2271,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn call_or_call_code<'a, const CODE: bool>(
+    fn call_or_call_code<'a, const CODE: bool>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         if interpreter.revision < Revision::EVMC_BERLIN {
             gas_left.consume(700)?;
@@ -2392,11 +2378,11 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     }
 
     #[cfg_attr(feature = "tail-call", preserve_none)]
-    extern "C-unwind" fn static_or_delegate_call<'a, const DELEGATE: bool>(
+    fn static_or_delegate_call<'a, const DELEGATE: bool>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
         mut pc: Pc<'a, STEPPABLE>,
         mut gas_left: Gas,
-        mut stack: Stack<'_>,
+        mut stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         if interpreter.revision < Revision::EVMC_BERLIN {
             gas_left.consume(700)?;
@@ -2483,26 +2469,20 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
 
 impl<const STEPPABLE: bool> From<Interpreter<'_, STEPPABLE>> for StepResult {
     fn from(value: Interpreter<STEPPABLE>) -> Self {
-        let stack = value
-            .stack
-            .map(|stack_buffer| {
-                Stack::new(stack_buffer, value.parked.state)
-                    .as_slice()
-                    .iter()
-                    .copied()
-                    .map(Into::into)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let Parked {
+            pc,
+            gas_left,
+            stack,
+        } = value.parked.expect("only a run takes the parked state");
         Self {
             step_status_code: value.exec_status.into(),
             status_code: StatusCode::EVMC_SUCCESS,
             revision: value.revision,
-            pc: value.parked.pc.code_offset() as u64,
-            gas_left: value.parked.state.gas().as_i64(),
+            pc: pc.code_offset() as u64,
+            gas_left: gas_left.as_i64(),
             gas_refund: value.gas_refund.as_i64(),
             output: value.output,
-            stack,
+            stack: stack.as_slice().iter().copied().map(Into::into).collect(),
             memory: value.memory.as_slice().to_vec(),
             last_call_return_data: Box::from(&*value.last_call_return_data),
         }
@@ -2511,9 +2491,10 @@ impl<const STEPPABLE: bool> From<Interpreter<'_, STEPPABLE>> for StepResult {
 
 impl<const STEPPABLE: bool> From<Interpreter<'_, STEPPABLE>> for ExecutionResult {
     fn from(value: Interpreter<STEPPABLE>) -> Self {
+        let Parked { gas_left, .. } = value.parked.expect("only a run takes the parked state");
         Self::new(
             value.exec_status.into(),
-            value.parked.state.gas().as_i64(),
+            gas_left.as_i64(),
             value.gas_refund.as_i64(),
             value.output,
             Address::default(),
@@ -2535,21 +2516,21 @@ mod tests {
 
     #[cfg(feature = "fn-ptr-conversion-dispatch")]
     use crate::interpreter::get_jumptable;
-    use crate::{
-        interpreter::Interpreter,
-        types::{
-            CodeAnalysis, CodeAnalysisCache, GasAndSize, Memory, MockExecutionContextTrait,
-            MockExecutionMessage, NoOpObserver, Opcode, Stack, hash_cache::HashCache, u256,
-        },
-    };
     #[cfg(any(
         feature = "switch-conversion-dispatch",
         feature = "fn-ptr-conversion-dispatch"
     ))]
     use crate::{
-        interpreter::{Exit, Parked},
+        interpreter::Exit,
         types::{Code, ExecStatus, LastCallReturnData, Pc},
         utils::{Gas, GasRefund},
+    };
+    use crate::{
+        interpreter::Interpreter,
+        types::{
+            CodeAnalysis, CodeAnalysisCache, Memory, MockExecutionContextTrait,
+            MockExecutionMessage, NoOpObserver, Opcode, Stack, hash_cache::HashCache, u256,
+        },
     };
 
     #[test]
@@ -2561,7 +2542,7 @@ mod tests {
         let analysis = CodeAnalysis::new(&[], None, &code_analysis_cache);
         let (mut stack_buffer, mut memory) = (Stack::new_buffer(), Memory::new());
         memory.reset_to(&[9; 4]);
-        let mut interpreter = Interpreter::new(
+        let interpreter = Interpreter::new(
             Revision::EVMC_ISTANBUL,
             &message,
             &mut context,
@@ -2572,11 +2553,7 @@ mod tests {
             &hash_cache,
         )
         .unwrap();
-        let stack_buffer = interpreter.stack.take().unwrap();
-        assert_eq!(
-            Stack::new(stack_buffer, interpreter.parked.state).as_slice(),
-            []
-        );
+        assert_eq!(interpreter.parked.unwrap().stack.as_slice(), []);
         assert_eq!(interpreter.memory.as_slice(), []);
     }
 
@@ -2591,7 +2568,7 @@ mod tests {
         let (mut stack_buffer, mut memory) = (Stack::new_buffer(), Memory::new());
         stack_buffer.fill(u256::MAX);
         memory.reset_to(&[9; 4]);
-        let mut interpreter = Interpreter::new_steppable(
+        let interpreter = Interpreter::new_steppable(
             Revision::EVMC_ISTANBUL,
             &message,
             &mut context,
@@ -2608,11 +2585,7 @@ mod tests {
             &hash_cache,
         )
         .unwrap();
-        let stack_buffer = interpreter.stack.take().unwrap();
-        assert_eq!(
-            Stack::new(stack_buffer, interpreter.parked.state).as_slice(),
-            stack
-        );
+        assert_eq!(interpreter.parked.unwrap().stack.as_slice(), stack);
         assert_eq!(interpreter.memory.as_slice(), [3]);
     }
 
@@ -2804,9 +2777,12 @@ mod tests {
             &hash_cache,
         )
         .unwrap();
-        let mut stack = Stack::empty(interpreter.stack.as_mut().unwrap());
-        stack.reset_to(&[1u8.into(), 2u8.into()]);
-        interpreter.parked.state = GasAndSize::new(interpreter.parked.state.gas(), stack);
+        interpreter
+            .parked
+            .as_mut()
+            .unwrap()
+            .stack
+            .reset_to(&[1u8.into(), 2u8.into()]);
         let result: StepResult = interpreter.run(&mut NoOpObserver());
         assert_eq!(result.step_status_code, StepStatusCode::EVMC_STEP_STOPPED);
         assert_eq!(result.stack.as_slice(), [u256::from(3u8).into()]);
@@ -2836,9 +2812,12 @@ mod tests {
             &hash_cache,
         )
         .unwrap();
-        let mut stack = Stack::empty(interpreter.stack.as_mut().unwrap());
-        stack.reset_to(&[1u8.into(), 2u8.into(), 3u8.into()]);
-        interpreter.parked.state = GasAndSize::new(interpreter.parked.state.gas(), stack);
+        interpreter
+            .parked
+            .as_mut()
+            .unwrap()
+            .stack
+            .reset_to(&[1u8.into(), 2u8.into(), 3u8.into()]);
         let result: StepResult = interpreter.run(&mut NoOpObserver());
         assert_eq!(result.step_status_code, StepStatusCode::EVMC_STEP_STOPPED);
         assert_eq!(result.stack.as_slice(), [u256::from(6u8).into()]);
@@ -2955,18 +2934,18 @@ mod tests {
             last_call_return_data: LastCallReturnData::Slice(&[]),
             steps: Some(0),
             hash_cache: &hash_cache,
-            parked: Parked {
-                pc,
-                state: GasAndSize::new(Gas::new(0).unwrap(), Stack::empty(&mut stack_buffer)),
-            },
-            stack: None,
+            parked: None,
         };
         let stack = Stack::empty(&mut stack_buffer);
-        let (pc, state) =
+        let (pc, gas_left) =
             match Interpreter::skip_no_ops(&mut interpreter, pc, Gas::new(1).unwrap(), stack) {
-                Ok(next) => next,
-                // With `tail-call` the non-steppable handler dispatches on to STOP, which parks.
-                Err(Exit::Stopped) => (interpreter.parked.pc, interpreter.parked.state),
+                Ok((pc, gas_left, _)) => (pc, gas_left),
+                // With `tail-call` the chain parks: the steppable one is out of steps, and the
+                // non-steppable one dispatches on to STOP.
+                Err(Exit::Stopped) => {
+                    let parked = interpreter.parked.unwrap();
+                    (parked.pc, parked.gas_left)
+                }
                 Err(Exit::Failed(err)) => panic!("{err:?}"),
             };
         #[cfg(feature = "switch-conversion-dispatch")]
@@ -2977,7 +2956,7 @@ mod tests {
             get_jumptable::<STEPPABLE>()[expected_op as usize]
         ));
         assert_eq!(pc.code_offset(), expected_code_offset);
-        assert_eq!(state.gas().as_u64(), expected_gas_left);
+        assert_eq!(gas_left.as_u64(), expected_gas_left);
     }
 
     #[test]

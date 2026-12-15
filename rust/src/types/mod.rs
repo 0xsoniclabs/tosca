@@ -41,5 +41,5 @@ pub use observer::*;
 ))]
 pub use op_fn_data::OpFnData;
 pub use opcode::*;
-pub use stack::{GasAndSize, Stack, StackBuffer};
+pub use stack::{Stack, StackBuffer};
 pub use status_code::{ExecStatus, FailStatus};
