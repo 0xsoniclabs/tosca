@@ -27,7 +27,6 @@ impl GasRefund {
 }
 
 /// The gas left for execution.
-// Invariant: gas <= Gas::MAX
 #[derive(Debug)]
 pub struct Gas(u64);
 
@@ -44,18 +43,10 @@ impl PartialOrd<u64> for Gas {
 }
 
 impl Gas {
-    /// The most gas a run can have: 48 bits. A run that starts with more is rejected.
-    ///
-    /// No real run comes close. Sonic gives a transaction at most its block gas limit, 5e9, and
-    /// Ethereum at most 2^24 (EIP-7825); a nested call gets less than its caller. Only RPC calls on
-    /// a node without a gas cap pass more, which no run could burn: even at one gas per
-    /// nanosecond, 2^48 gas takes 78 hours.
-    pub const MAX: u64 = (1 << 48) - 1;
-
     /// Creates a new [`Gas`] with the given amount. Fails with [`FailStatus::Rejected`] if `gas` is
-    /// negative or exceeds [`Gas::MAX`].
+    /// negative.
     pub fn new(gas: i64) -> Result<Self, FailStatus> {
-        if !(0..=Self::MAX.cast_signed()).contains(&gas) {
+        if gas < 0 {
             std::hint::cold_path();
             return Err(FailStatus::Rejected);
         }
@@ -74,11 +65,11 @@ impl Gas {
     }
 
     /// Adds `gas`, which may be negative, to the gas left. Fails with [`FailStatus::OutOfGas`] if
-    /// the result is negative or exceeds [`Gas::MAX`].
+    /// the result is negative or overflows `i64`.
     #[inline(always)]
     pub fn add(&mut self, gas: i64) -> Result<(), FailStatus> {
         let (gas, overflow) = self.0.cast_signed().overflowing_add(gas);
-        if gas < 0 || overflow || gas.cast_unsigned() > Self::MAX {
+        if gas < 0 || overflow {
             std::hint::cold_path();
             return Err(FailStatus::OutOfGas);
         }
@@ -212,10 +203,9 @@ mod tests {
 
     #[rstest]
     #[case::positive(1, Ok(1))]
-    #[case::max(Gas::MAX.cast_signed(), Ok(Gas::MAX))]
+    #[case::max(i64::MAX, Ok(i64::MAX.cast_unsigned()))]
     #[case::negative(-1, Err(FailStatus::Rejected))]
-    #[case::above_max(Gas::MAX.cast_signed() + 1, Err(FailStatus::Rejected))]
-    fn gas_new_fails_if_gas_is_negative_or_above_max(
+    fn gas_new_fails_if_gas_is_negative(
         #[case] gas: i64,
         #[case] expected: Result<u64, FailStatus>,
     ) {
@@ -229,7 +219,7 @@ mod tests {
 
     #[test]
     fn gas_as_i64_returns_non_negative_value_up_to_i64_max() {
-        assert_eq!(Gas(Gas::MAX).as_i64(), Gas::MAX.cast_signed());
+        assert_eq!(Gas(i64::MAX.cast_unsigned()).as_i64(), i64::MAX);
     }
 
     #[rstest]
@@ -237,8 +227,8 @@ mod tests {
     #[case::negative(2, -1, Ok(()), 1)]
     #[case::negative_to_zero(1, -1, Ok(()), 0)]
     #[case::negative_below_zero(1, -2, Err(FailStatus::OutOfGas), 1)]
-    #[case::above_max(Gas::MAX.cast_signed(), 1, Err(FailStatus::OutOfGas), Gas::MAX)]
-    fn gas_add_adds_gas_and_fails_if_the_result_is_negative_or_above_max(
+    #[case::overflow(i64::MAX, 1, Err(FailStatus::OutOfGas), i64::MAX.cast_unsigned())]
+    fn gas_add_adds_gas_and_fails_if_the_result_is_negative_or_overflows(
         #[case] gas: i64,
         #[case] add: i64,
         #[case] expected: Result<(), FailStatus>,

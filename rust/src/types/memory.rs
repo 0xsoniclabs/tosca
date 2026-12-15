@@ -238,7 +238,7 @@ mod tests {
     #[case::quadratic_difference(1024 * 32, 2048 * 32, 9_216, Ok(()), 0)]
     #[case::out_of_gas(0, 32, 2, Err(OutOfGas), 2)]
     #[case::rounding_up_overflows(0, u64::MAX, 1_000, Err(OutOfGas), 1_000)]
-    #[case::cost_overflows(0, (1 << 32) * 32, Gas::MAX.cast_signed(), Err(OutOfGas), Gas::MAX)]
+    #[case::cost_overflows(0, (1 << 32) * 32, i64::MAX, Err(OutOfGas), i64::MAX.cast_unsigned())]
     fn memory_consume_expansion_cost_charges_the_cost_difference_and_fails_if_out_of_gas(
         #[case] len: usize,
         #[case] new_len: u64,
