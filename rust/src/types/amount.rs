@@ -395,16 +395,59 @@ impl u256 {
         Self(U256::from_words(hi, lo))
     }
 
+    /// Returns whether the value is zero, reading it as four 64-bit words. A load of that width
+    /// forwards from a preceding store of any width, while the wider load of `==` waits for a
+    /// value that was written word by word, e.g. by an addition, to reach the cache.
+    pub fn is_zero(&self) -> bool {
+        let [w0, w1, w2, w3] = self.words();
+        w0 | w1 | w2 | w3 == 0
+    }
+
+    /// Returns whether the values are equal, reading them word by word like [`Self::is_zero`].
+    pub fn equals(&self, rhs: &Self) -> bool {
+        // Equal values have a zero difference. The compiler turns an XOR of the words back into
+        // 16-byte loads.
+        let ([w0, w1, w2, w3], _) = Self::sub_words(self.words(), rhs.words());
+        w0 | w1 | w2 | w3 == 0
+    }
+
+    /// Returns whether `self < rhs`, reading the values word by word like [`Self::is_zero`].
+    pub fn ult(&self, rhs: &Self) -> bool {
+        Self::sub_words(self.words(), rhs.words()).1
+    }
+
+    /// Returns whether `self > rhs`, see [`Self::ult`].
+    pub fn ugt(&self, rhs: &Self) -> bool {
+        rhs.ult(self)
+    }
+
     pub fn slt(&self, rhs: &Self) -> bool {
-        let lhs = self.0.as_i256();
-        let rhs = rhs.0.as_i256();
-        lhs < rhs
+        // Flipping the sign bit maps the signed order onto the unsigned one.
+        let (mut lhs, mut rhs) = (self.words(), rhs.words());
+        lhs[3] ^= 1 << 63;
+        rhs[3] ^= 1 << 63;
+        Self::sub_words(lhs, rhs).1
     }
 
     pub fn sgt(&self, rhs: &Self) -> bool {
-        let lhs = self.0.as_i256();
-        let rhs = rhs.0.as_i256();
-        lhs > rhs
+        rhs.slt(self)
+    }
+
+    /// Returns `lhs - rhs` and whether the subtraction borrows, i.e. whether `lhs < rhs`. The
+    /// values are given and returned as words, least significant first.
+    fn sub_words(lhs: [u64; 4], rhs: [u64; 4]) -> ([u64; 4], bool) {
+        let mut difference = [0; 4];
+        let mut borrow = false;
+        for i in 0..4 {
+            (difference[i], borrow) = lhs[i].borrowing_sub(rhs[i], borrow);
+        }
+        (difference, borrow)
+    }
+
+    /// Returns the 64-bit words of the value, least significant first.
+    fn words(self) -> [u64; 4] {
+        let (hi, lo) = self.0.into_words();
+        [lo as u64, (lo >> 64) as u64, hi as u64, (hi >> 64) as u64]
     }
 
     pub fn byte(&self, index: Self) -> Self {
@@ -805,6 +848,34 @@ mod tests {
     )]
     fn signextend(#[case] size: u256, #[case] value: u256, #[case] expected: u256) {
         assert_eq!(size.signextend(value), expected);
+    }
+
+    #[rstest]
+    #[case::zero(u256::ZERO, true)]
+    #[case::word_0_set(u256::ONE, false)]
+    #[case::word_1_set(u256::ONE << u256::from(64u8), false)]
+    #[case::word_2_set(TWO_POW_128, false)]
+    #[case::word_3_set(u256::ONE << u256::from(192u8), false)]
+    fn is_zero(#[case] value: u256, #[case] expected: bool) {
+        assert_eq!(value.is_zero(), expected);
+    }
+
+    #[rstest]
+    #[case::equal(u256::MAX, u256::MAX)]
+    #[case::word_0_differs(u256::MAX - u256::ONE, u256::MAX)]
+    #[case::word_1_differs(u256::MAX - (u256::ONE << u256::from(64u8)), u256::MAX)]
+    #[case::word_2_differs(u256::MAX - TWO_POW_128, u256::MAX)]
+    #[case::word_3_differs(u256::MAX - (u256::ONE << u256::from(192u8)), u256::MAX)]
+    #[case::highest_word_outweighs_the_lower_words(
+        (u256::ONE << u256::from(192u8)) - u256::ONE,
+        u256::ONE << u256::from(192u8)
+    )]
+    fn equals_ult_and_ugt_agree_with_the_operators(#[case] lhs: u256, #[case] rhs: u256) {
+        for (lhs, rhs) in [(lhs, rhs), (rhs, lhs)] {
+            assert_eq!(lhs.equals(&rhs), lhs == rhs);
+            assert_eq!(lhs.ult(&rhs), lhs < rhs);
+            assert_eq!(lhs.ugt(&rhs), lhs > rhs);
+        }
     }
 
     #[rstest]

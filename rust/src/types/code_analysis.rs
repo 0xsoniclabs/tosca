@@ -100,7 +100,7 @@ impl<const STEPPABLE: bool> CodeAnalysis<STEPPABLE> {
     pub fn new(code: &[u8], code_hash: Option<u256>, cache: &CodeAnalysisCache<STEPPABLE>) -> Self {
         std::cfg_select! {
             feature = "code-analysis-cache" => match code_hash {
-                Some(code_hash) if code_hash != u256::ZERO => cache
+                Some(code_hash) if !code_hash.is_zero() => cache
                     .0
                     .get_or_insert(u256Hash(code_hash), || Self::analyze_code(code)),
                 _ => Self::analyze_code(code),

@@ -965,7 +965,8 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         gas_left: Gas,
         stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
-        let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, |lhs, rhs| lhs < rhs, 3)?;
+        let (pc, gas_left, stack) =
+            Self::binary_op(pc, gas_left, stack, |lhs, rhs| lhs.ult(&rhs), 3)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
@@ -976,7 +977,8 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         gas_left: Gas,
         stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
-        let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, |lhs, rhs| lhs > rhs, 3)?;
+        let (pc, gas_left, stack) =
+            Self::binary_op(pc, gas_left, stack, |lhs, rhs| lhs.ugt(&rhs), 3)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
@@ -1011,7 +1013,8 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         gas_left: Gas,
         stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
-        let (pc, gas_left, stack) = Self::binary_op(pc, gas_left, stack, |lhs, rhs| lhs == rhs, 3)?;
+        let (pc, gas_left, stack) =
+            Self::binary_op(pc, gas_left, stack, |lhs, rhs| lhs.equals(&rhs), 3)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
@@ -1023,7 +1026,7 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         stack: Stack<'a>,
     ) -> OpFnResult<'a, STEPPABLE> {
         let (pc, gas_left, stack) =
-            Self::unary_op(pc, gas_left, stack, |value| value == u256::ZERO, 3)?;
+            Self::unary_op(pc, gas_left, stack, |value| value.is_zero(), 3)?;
         next!(interpreter, pc, gas_left, stack)
     }
 
@@ -1839,7 +1842,7 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
     ) -> OpFnResult<'a, STEPPABLE> {
         gas_left.consume(10)?;
         let [cond, dest] = stack.pop()?;
-        if cond == u256::ZERO {
+        if cond.is_zero() {
             pc.next();
         } else {
             interpreter.code.try_jump(&mut pc, dest)?;
