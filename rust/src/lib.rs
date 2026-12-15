@@ -1,4 +1,3 @@
-#![cfg_attr(feature = "simd", feature(portable_simd))]
 #![cfg_attr(
     feature = "tail-call",
     feature(explicit_tail_calls, rust_preserve_none_cc, macro_attr)

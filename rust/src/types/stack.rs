@@ -1,28 +1,88 @@
-use std::cmp::min;
+use std::{
+    cmp::min,
+    ops::{Deref, DerefMut},
+};
+
+use push_location::PushLocation;
 
 use crate::types::{FailStatus, u256};
 
-/// This type is created by calling [`Stack::pop_with_location`] and is intended to replace pushing
-/// to the stack directly. It avoids the stack overflow check when pushing because it is no
-/// longer needed. [`PushLocation`] has to be consumed by pushing to it.
-/// If this does not happen, the program is still memory safe, however there will be one item too
-/// much on the stack.
-///
-/// Internally it is a wrapper around [`&mut u256`] that ensures that the only possible operation is
-/// to write once to this memory location.
-#[derive(Debug)]
-#[must_use = "PushLocation has to be pushed to."]
-pub struct PushLocation<'p>(&'p mut u256);
+/// Its own module, so that nothing else can create a [`PushLocation`] from an arbitrary reference.
+mod push_location {
+    use crate::types::{StackBuffer, u256};
 
-impl PushLocation<'_> {
-    /// Writes `value` to the slot, which is the top of the stack.
-    pub fn push(self, value: impl Into<u256>) {
-        *self.0 = value.into();
+    /// This type is created by calling [`Stack::pop_with_location`] and is intended to replace
+    /// pushing to the stack directly. It avoids the stack overflow check when pushing because it is
+    /// no longer needed. [`PushLocation`] has to be consumed by pushing to it.
+    /// If this does not happen, the program is still memory safe, however there will be one item
+    /// too much on the stack.
+    ///
+    /// Internally it is a wrapper around [`&mut u256`] that ensures that the only possible
+    /// operation is to write once to this memory location. Its constructors take the location from
+    /// a [`StackBuffer`].
+    ///
+    /// [`Stack::pop_with_location`]: super::Stack::pop_with_location
+    #[derive(Debug)]
+    #[must_use = "PushLocation has to be pushed to."]
+    pub struct PushLocation<'p>(&'p mut u256);
+
+    impl<'p> PushLocation<'p> {
+        /// Creates a new [`PushLocation`] for the element at `index` of `buffer`.
+        pub(super) fn new(buffer: &'p mut StackBuffer, index: usize) -> Self {
+            Self(&mut buffer.0[index])
+        }
+
+        /// Returns a [`PushLocation`] for the last of the first `len` elements of `buffer`, or
+        /// [`None`] if `len` is 0.
+        pub(super) fn last(buffer: &'p mut StackBuffer, len: usize) -> Option<Self> {
+            buffer.0[..len].iter_mut().next_back().map(Self)
+        }
+
+        /// Writes `value` to the slot, which is the top of the stack.
+        pub fn push(self, value: impl Into<u256>) {
+            let value = value.into();
+            std::cfg_select! {
+                // A load of the whole value can only be forwarded from a single store. The compiler
+                // splits the store of a value it holds in several registers, unless it is volatile.
+                all(feature = "simd", target_feature = "avx2") => {
+                    let lanes = std::ptr::from_mut(self.0).cast::<wide::u64x4>();
+                    // SAFETY:
+                    // The constructors take the slot from a StackBuffer. Its array starts at its
+                    // beginning (repr(C)), which is aligned to 32 bytes, and its elements are 32
+                    // bytes large, so the slot is as large and as aligned as the vector.
+                    unsafe { lanes.write_volatile(value.lanes()) };
+                }
+                _ => *self.0 = value,
+            };
+        }
     }
 }
 
-/// The elements of a [`Stack`].
-pub type StackBuffer = [u256; Stack::CAPACITY];
+/// The elements of a [`Stack`]. The alignment is the size of an element, so every element can be
+/// written with a single store.
+#[derive(Debug)]
+#[repr(C, align(32))]
+pub struct StackBuffer(pub [u256; Stack::CAPACITY]);
+
+impl Deref for StackBuffer {
+    type Target = [u256; Stack::CAPACITY];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for StackBuffer {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Default for StackBuffer {
+    fn default() -> Self {
+        Self([u256::ZERO; Stack::CAPACITY])
+    }
+}
 
 /// The interpreter stack: a borrowed [`StackBuffer`] and the size of its used part, two words that
 /// a run passes from handler to handler.
@@ -45,9 +105,7 @@ impl<'s> Stack<'s> {
     #[inline(always)]
     pub fn new_buffer() -> Box<StackBuffer> {
         // Built on the heap, not on the machine stack like Box::new would.
-        let buffer = vec![u256::ZERO; Self::CAPACITY].into_boxed_slice();
-        // Cannot fail: the buffer has CAPACITY elements.
-        buffer.try_into().unwrap()
+        Box::default()
     }
 
     /// Lends `buffer` out as an empty stack.
@@ -95,7 +153,7 @@ impl<'s> Stack<'s> {
     /// Pushes `value` or fails with [`FailStatus::StackOverflow`] if the stack is full.
     pub fn push(&mut self, value: impl Into<u256>) -> Result<(), FailStatus> {
         self.check_overflow(1)?;
-        self.buffer[self.len()] = value.into();
+        PushLocation::new(self.buffer, self.len()).push(value);
         self.size += size_of::<u256>();
         Ok(())
     }
@@ -145,8 +203,8 @@ impl<'s> Stack<'s> {
         // Not indexed with len - 1: LLVM then loses that the slot is not null and tests it for the
         // error case of the returned Result.
         // Cannot fail and is optimized away: len >= 1 after the shrink.
-        let slot = self.as_mut_slice().iter_mut().next_back().unwrap();
-        Ok((PushLocation(slot), pop_data))
+        let slot = PushLocation::last(self.buffer, self.len()).unwrap();
+        Ok((slot, pop_data))
     }
 
     /// Returns the top element or [`None`] if the stack is empty.
@@ -217,9 +275,9 @@ mod tests {
 
     #[test]
     fn push_location_push_writes_value_to_slot() {
-        let mut slot = u256::ZERO;
-        PushLocation(&mut slot).push(1u8);
-        assert_eq!(slot, u256::ONE);
+        let mut buffer = Stack::new_buffer();
+        PushLocation::new(&mut buffer, 1).push(1u8);
+        assert_eq!(buffer[..3], u256s(&[0, 1, 0]));
     }
 
     #[test]

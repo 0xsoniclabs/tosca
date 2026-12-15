@@ -1,7 +1,3 @@
-#[cfg(all(feature = "simd", target_endian = "little"))]
-use std::simd::u8x32;
-#[cfg(feature = "simd")]
-use std::simd::{ToBytes, u64x4};
 use std::{
     fmt::{Debug, Display, LowerHex},
     ops::{Add, BitAnd, BitOr, BitXor, Div, Mul, Not, Rem, Shl, Shr, Sub},
@@ -12,11 +8,32 @@ use arbitrary::Arbitrary;
 use bnum::{cast::CastFrom, types::U512};
 use ethnum::U256;
 use evmc_vm::{Address, Uint256};
+#[cfg(all(feature = "simd", target_endian = "little"))]
+use wide::u8x32;
+#[cfg(feature = "simd")]
+use wide::u64x4;
+
+/// The [`u8x32::shuffle`] indices that reverse the bytes.
+#[cfg(all(feature = "simd", target_endian = "little"))]
+const REVERSED: u8x32 = u8x32::from_array([
+    31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8,
+    7, 6, 5, 4, 3, 2, 1, 0,
+]);
 
 /// This represents a 256-bit integer in native endian.
 #[expect(non_camel_case_types)]
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Eq, PartialOrd, Ord)]
 pub struct u256(U256);
+
+impl PartialEq for u256 {
+    fn eq(&self, other: &Self) -> bool {
+        std::cfg_select! {
+            // Comparing the inner values would copy them to the machine stack for a `bcmp`.
+            feature = "simd" => self.lanes() == other.lanes(),
+            _ => self.0 == other.0,
+        }
+    }
+}
 
 #[cfg(feature = "fuzzing")]
 impl<'a> Arbitrary<'a> for u256 {
@@ -92,22 +109,7 @@ impl From<u32> for u256 {
 
 impl From<u64> for u256 {
     fn from(value: u64) -> Self {
-        std::cfg_select! {
-            // With `simd` the value is zero-extended in a vector register rather than with scalar
-            // stores that would straddle the slot, so that storing it takes a single store the
-            // consuming instruction can forward from. Where it feeds arithmetic instead, the
-            // vector never materializes.
-            feature = "simd" => {
-                let lanes = std::cfg_select! {
-                    target_endian = "little" => [value, 0, 0, 0],
-                    _ => [0, 0, 0, value],
-                };
-                Self(U256::from_ne_bytes(
-                    u64x4::from_array(lanes).to_ne_bytes().to_array(),
-                ))
-            }
-            _ => Self(U256::from(value)),
-        }
+        Self(U256::from(value))
     }
 }
 
@@ -119,9 +121,12 @@ impl From<usize> for u256 {
 
 impl From<Address> for u256 {
     fn from(value: Address) -> Self {
-        let mut bytes = [0; 32];
-        bytes[32 - 20..].copy_from_slice(&value.bytes);
-        Self::from_be_bytes(bytes)
+        // Not `from_be_bytes` of a zero-padded buffer: with `simd` it reads the buffer as one
+        // vector, which keeps the buffer on the machine stack and realigns the stack frame.
+        Self(U256::from_words(
+            u32::from_be_bytes(value.bytes[..4].try_into().unwrap()).into(),
+            u128::from_be_bytes(value.bytes[4..].try_into().unwrap()),
+        ))
     }
 }
 
@@ -201,13 +206,7 @@ impl BitAnd for u256 {
     type Output = Self;
 
     fn bitand(self, rhs: Self) -> Self::Output {
-        std::cfg_select! {
-            // Operating on lanes writes the result slot with a single store, see [`u256::lanes`].
-            feature = "simd" => Self(U256::from_ne_bytes(
-                (self.lanes() & rhs.lanes()).to_ne_bytes().to_array(),
-            )),
-            _ => Self(self.0.bitand(rhs.0)),
-        }
+        Self(self.0.bitand(rhs.0))
     }
 }
 
@@ -215,13 +214,7 @@ impl BitOr for u256 {
     type Output = Self;
 
     fn bitor(self, rhs: Self) -> Self::Output {
-        std::cfg_select! {
-            // Operating on lanes writes the result slot with a single store, see [`u256::lanes`].
-            feature = "simd" => Self(U256::from_ne_bytes(
-                (self.lanes() | rhs.lanes()).to_ne_bytes().to_array(),
-            )),
-            _ => Self(self.0.bitor(rhs.0)),
-        }
+        Self(self.0.bitor(rhs.0))
     }
 }
 
@@ -229,13 +222,7 @@ impl BitXor for u256 {
     type Output = Self;
 
     fn bitxor(self, rhs: Self) -> Self::Output {
-        std::cfg_select! {
-            // Operating on lanes writes the result slot with a single store, see [`u256::lanes`].
-            feature = "simd" => Self(U256::from_ne_bytes(
-                (self.lanes() ^ rhs.lanes()).to_ne_bytes().to_array(),
-            )),
-            _ => Self(self.0.bitxor(rhs.0)),
-        }
+        Self(self.0.bitxor(rhs.0))
     }
 }
 
@@ -243,13 +230,7 @@ impl Not for u256 {
     type Output = Self;
 
     fn not(self) -> Self::Output {
-        std::cfg_select! {
-            // Operating on lanes writes the result slot with a single store, see [`u256::lanes`].
-            feature = "simd" => Self(U256::from_ne_bytes(
-                (!self.lanes()).to_ne_bytes().to_array(),
-            )),
-            _ => Self(self.0.not()),
-        }
+        Self(self.0.not())
     }
 }
 
@@ -448,42 +429,43 @@ impl u256 {
         Self(U256::from_le_bytes(bytes))
     }
 
-    /// A lane view of the value, for the bitwise operators. On the two `u128` halves the compiler
-    /// has no single aligned 32 byte access available, because `u256` is only `align(16)`, so it
-    /// splits the result slot into two stores and the next handler's single wide load of that
-    /// slot forwards from neither. One lane access writes the slot once instead. Lane width and
-    /// byte order do not matter to a bitwise operation, so this is a plain reinterpretation.
+    /// Returns the value as a vector of its 64-bit words in native endian order.
     #[cfg(feature = "simd")]
-    fn lanes(self) -> u64x4 {
-        u64x4::from_ne_bytes(self.0.to_ne_bytes().into())
+    pub fn lanes(self) -> u64x4 {
+        u64x4::from_ne_bytes(self.0.to_ne_bytes())
     }
 
     pub fn from_be_bytes(bytes: [u8; 32]) -> Self {
         std::cfg_select! {
-            // With `simd` the bytes are reversed in a vector register rather than word by word,
-            // so that storing the result takes a single store, see [`From<u64>`]. On a big-endian
-            // target the reversal is the identity, so there is nothing to vectorize.
+            // With `simd` the bytes are reversed in a vector register rather than word by word. On
+            // a big-endian target the reversal is the identity, so there is nothing to vectorize.
             all(feature = "simd", target_endian = "little") => Self(U256::from_ne_bytes(
-                u8x32::from_array(bytes).reverse().to_array(),
+                u8x32::from_array(bytes).shuffle(REVERSED).to_array(),
             )),
             _ => Self(U256::from_be_bytes(bytes)),
         }
     }
 
-    /// Semantically equivalent to [`u256::from_be_bytes`] but always reads `bytes` word by word,
-    /// for callers that have just written them at an offset the compiler does not know: no wide
-    /// read of such a buffer can be served by store-to-load forwarding.
-    pub fn from_be_bytes_words(bytes: [u8; 32]) -> Self {
-        Self(U256::from_be_bytes(bytes))
+    /// Creates a [`u256`] from the first 32 bytes of `bytes` in big endian. Missing bytes are zero.
+    pub fn from_be_prefix(bytes: &[u8]) -> Self {
+        if let Some(word) = bytes.first_chunk() {
+            Self::from_be_bytes(*word)
+        } else {
+            let mut word = [0; 32];
+            word[..bytes.len()].copy_from_slice(bytes);
+            // Read word by word: a buffer that is read as a vector is aligned like one, and
+            // realigning the stack frame for it takes a register from the dispatch loop.
+            Self(U256::from_be_bytes(word))
+        }
     }
 
     pub fn to_be_bytes(self) -> [u8; 32] {
         std::cfg_select! {
-            // With `simd` the bytes are reversed in a vector register rather than word by word,
-            // so that storing the result takes a single store, see [`u256::from_be_bytes`]. On a
-            // big-endian target the reversal is the identity, so there is nothing to vectorize.
+            // See [`u256::from_be_bytes`].
             all(feature = "simd", target_endian = "little") => {
-                u8x32::from_array(self.0.to_ne_bytes()).reverse().to_array()
+                u8x32::from_array(self.0.to_ne_bytes())
+                    .shuffle(REVERSED)
+                    .to_array()
             }
             _ => self.0.to_be_bytes(),
         }
@@ -501,6 +483,15 @@ mod tests {
     const TWO_POW_128: u256 = u256(U256::from_words(1, 0));
     /// 2^255, the most negative value when interpreted as signed.
     const SIGNED_MIN: u256 = u256(U256::from_words(1 << 127, 0));
+
+    #[rstest]
+    #[case::word_0(u256::ONE)]
+    #[case::word_1(u256::ONE << u256::from(64u8))]
+    #[case::word_2(TWO_POW_128)]
+    #[case::word_3(u256::ONE << u256::from(192u8))]
+    fn eq_compares_every_word(#[case] difference: u256) {
+        assert_ne!(u256::MAX ^ difference, u256::MAX);
+    }
 
     #[rstest]
     #[case::zero(
@@ -883,8 +874,16 @@ mod tests {
         ));
 
         assert_eq!(u256::from_be_bytes(bytes), be);
-        assert_eq!(u256::from_be_bytes_words(bytes), be);
         assert_eq!(u256::from_le_bytes(bytes), le);
         assert_eq!(be.to_be_bytes(), bytes);
+    }
+
+    #[rstest]
+    #[case::empty(&[], u256::ZERO)]
+    #[case::part_of_a_word(&[1, 2], u256::from(0x0102u32) << u256::from(240u8))]
+    #[case::word(&[0xff; 32], u256::MAX)]
+    #[case::more_than_a_word(&[[0xff; 32], [0; 32]].concat(), u256::MAX)]
+    fn from_be_prefix_takes_the_first_word(#[case] bytes: &[u8], #[case] expected: u256) {
+        assert_eq!(u256::from_be_prefix(bytes), expected);
     }
 }

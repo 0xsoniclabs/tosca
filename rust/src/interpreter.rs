@@ -1264,11 +1264,7 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         } else if let Some(word) = call_data[offset..].first_chunk() {
             push_location.push(u256::from_be_bytes(*word));
         } else {
-            // offset < call_data.len() && call_data[offset..].len() < 32
-            let mut bytes = [0; 32];
-            let data = &call_data[offset..];
-            bytes[..data.len()].copy_from_slice(data);
-            push_location.push(u256::from_be_bytes(bytes));
+            push_location.push(u256::from_be_prefix(&call_data[offset..]));
         }
         pc.next();
         next!(interpreter, pc, gas_left, stack)
@@ -2050,6 +2046,9 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         interpreter.exit(pc, gas_left, stack)
     }
 
+    // Keeps the handler out of the dispatch loop, where its two host calls in a row would displace
+    // the gas counter from its register.
+    #[inline(never)]
     #[cfg_attr(feature = "tail-call", preserve_none)]
     fn sstore<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
