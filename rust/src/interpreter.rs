@@ -2368,9 +2368,9 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         let min_len = min(output.len(), ret_len as usize); // ret_len == dest.len()
         dest[..min_len].copy_from_slice(&output[..min_len]);
 
-        // Deduct before crediting (like geth) so that the gas left never exceeds Gas::MAX. None can
-        // fail: the endowment fits the gas left, the stipend was added above, and the callee
-        // returns at most both.
+        // Deduct before crediting (like geth) so that adding the gas the callee returns cannot
+        // overflow. None can fail: the endowment fits the gas left, the stipend was added above,
+        // and the callee returns at most both.
         gas_left.consume(endowment)?;
         gas_left.consume(stipend)?;
         gas_left.add(call_gas_left)?;
@@ -2459,8 +2459,9 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         let min_len = min(output.len(), ret_len as usize); // ret_len == dest.len()
         dest[..min_len].copy_from_slice(&output[..min_len]);
 
-        // Deduct before crediting (like geth) so that the gas left never exceeds Gas::MAX. Neither
-        // can fail: the endowment fits the gas left, and the callee returns at most the endowment.
+        // Deduct before crediting (like geth) so that adding the gas the callee returns cannot
+        // overflow. Neither can fail: the endowment fits the gas left, and the callee returns at
+        // most the endowment.
         gas_left.consume(endowment)?;
         gas_left.add(call_gas_left)?;
         interpreter.gas_refund.add(call_gas_refund);
