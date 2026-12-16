@@ -1401,6 +1401,21 @@ func getAllRules() []Rule {
 		},
 	}...)
 
+	// --- SLOTNUM ---
+
+	rules = append(rules, rulesFor(instruction{
+		op:         vm.SLOTNUM,
+		staticGas:  2,
+		pops:       0,
+		pushes:     1,
+		conditions: []Condition{RevisionBounds(tosca.R16_Amsterdam, NewestSupportedRevision)},
+		effect: Change(func(s *st.State) {
+			s.Stack.Push(NewU256(s.BlockContext.SlotNumber))
+		}),
+	})...)
+
+	rules = append(rules, unavailableOp(vm.SLOTNUM, tosca.R07_Istanbul, tosca.R15_Osaka)...)
+
 	// --- EXTCODEHASH ---
 
 	for _, revision := range tosca.GetAllKnownRevisions() {
