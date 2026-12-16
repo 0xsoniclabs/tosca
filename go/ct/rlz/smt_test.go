@@ -33,6 +33,8 @@ var conditionEncodings = map[string]Condition{
 	"(> (balance selfAddress) 0)":                  Gt(Balance(SelfAddress()), NewU256(0)),
 	"(and (<= 1 revision) (<= revision 2))":        RevisionBounds(tosca.R09_Berlin, tosca.R10_London),
 	"(and (isCode pc) (= (code pc) 1))":            Eq(Op(Pc()), vm.ADD),
+	"(or (= status 0) (>= gas 3))":                 Or(Eq(Status(), st.Running), Ge(Gas(), 3)),
+	"(<= (code (+ pc 1)) 90)":                      Le(Immediate(), 90),
 	"(not (isCode pc))":                            IsData(Pc()),
 	"(and (< 1 stackSize) (distinct (param 1) 0))": Ne(Param(1), NewU256(0)),
 	"(and (< 0 stackSize) (isCode (param 0)) (distinct (code (param 0)) 91))":         Ne(Op(Param(0)), vm.JUMPDEST),

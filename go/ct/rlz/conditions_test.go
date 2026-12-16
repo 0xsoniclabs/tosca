@@ -68,6 +68,9 @@ func TestCondition_Check(t *testing.T) {
 		{Ge(Pc(), NewU256(42)), newStateWithPc(43), newStateWithPc(40)},
 		{And(Eq(Status(), st.Reverted), Eq(Pc(), NewU256(42))), newStateWithStatusAndPc(st.Reverted, 42), newStateWithStatusAndPc(st.Stopped, 42)},
 		{And(Eq(Status(), st.Reverted), Eq(Pc(), NewU256(42))), newStateWithStatusAndPc(st.Reverted, 42), newStateWithStatusAndPc(st.Reverted, 41)},
+		{Or(Eq(Status(), st.Reverted), Eq(Pc(), NewU256(42))), newStateWithStatusAndPc(st.Stopped, 42), newStateWithStatusAndPc(st.Stopped, 41)},
+		{Or(Eq(Status(), st.Reverted), Eq(Pc(), NewU256(42))), newStateWithStatusAndPc(st.Reverted, 41), newStateWithStatusAndPc(st.Stopped, 41)},
+		{Or(Eq(Param(0), NewU256(1)), Eq(Pc(), NewU256(42))), newStateWithStatusAndPc(st.Running, 42), newStateWithStatusAndPc(st.Running, 41)},
 		{IsCode(Pc()), newStateWithPcAndCode(1, byte(vm.ADD), byte(vm.ADD)), newStateWithPcAndCode(1, byte(vm.PUSH1), byte(0))},
 		{IsCode(Pc()), newStateWithPcAndCode(2, byte(vm.ADD), byte(vm.ADD)), newStateWithPcAndCode(1, byte(vm.PUSH1), byte(0))},
 		{IsCode(Param(0)), newStateWithStack(st.NewStack(NewU256(1, 1))), newStateWithStack(st.NewStack(NewU256(1)))},
@@ -289,6 +292,8 @@ func TestCondition_String(t *testing.T) {
 		{IsCode(Pc()), "isCode[PC]"},
 		{IsData(Pc()), "isData[PC]"},
 		{And(Eq(Status(), st.Running), Eq(Status(), st.Failed)), "status = running ∧ status = failed"},
+		{Or(Eq(Status(), st.Running), Eq(Status(), st.Failed)), "(status = running ∨ status = failed)"},
+		{Or(Eq(Status(), st.Running)), "status = running"},
 		{IsRevision(tosca.R10_London), "revision(London)"},
 		{RevisionBounds(tosca.R09_Berlin, tosca.R11_Paris), "revision(Berlin-Paris)"},
 		{HasNotSelfDestructed(), "hasNotSelfDestructed()"},
@@ -651,6 +656,7 @@ func TestCondition_GetTestValues(t *testing.T) {
 		{IsAddressCold(Param(0)), []any{false}},
 		{HasSelfDestructed(), []any{true, false}},
 		{HasNotSelfDestructed(), []any{true, false}},
+		{Or(IsCode(Param(0)), HasSelfDestructed()), []any{true, false, true, false}},
 	}
 
 	for _, test := range tests {
@@ -686,6 +692,7 @@ func TestCondition_RestricAndCheck(t *testing.T) {
 		IsStorageWarm(Param(0)),
 		IsStorageCold(Param(0)),
 		StorageConfiguration(tosca.StorageAssigned, Param(0), Param(1)),
+		Or(Lt(Gas(), 2), Gt(Gas(), 5)),
 	}
 
 	for _, condition := range tests {
@@ -701,6 +708,15 @@ func TestCondition_RestricAndCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCondition_OrWithoutConditionsPanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("expected a panic")
+		}
+	}()
+	Or()
 }
 
 func TestCondition_CheckFail(t *testing.T) {

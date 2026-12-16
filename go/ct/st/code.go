@@ -104,6 +104,15 @@ func (c *Code) GetOperation(pos int) (vm.OpCode, error) {
 	return vm.OpCode(c.code[pos]), nil
 }
 
+// GetByte returns the byte at pos whether it is code or data, and 0 beyond the
+// end of the code.
+func (c *Code) GetByte(pos int) byte {
+	if pos < 0 || pos >= len(c.code) {
+		return 0
+	}
+	return c.code[pos]
+}
+
 func (c *Code) GetData(pos int) (byte, error) {
 	if !c.IsData(pos) {
 		return 0, ErrInvalidPosition
@@ -150,6 +159,7 @@ func (c *Code) String() string {
 // - If the slice to be printed overflows the existing code, the overlapping code is printed.
 // - If start exceeds the code length, the length of the code is printed.
 // - Data found in the code is printed as decimal numbers (to differentiate from unused opcodes).
+// - A valid immediate operand is printed with its instruction, e.g. DUPN(17), whatever the revision.
 func (c *Code) ToHumanReadableString(start int, length int) string {
 	var builder strings.Builder
 	fmt.Fprintf(&builder, "len(%d)", len(c.code))
@@ -158,15 +168,31 @@ func (c *Code) ToHumanReadableString(start int, length int) string {
 	}
 
 	end := min(length, len(c.code)-start) + start
-	for i, op := range c.code[start:end] {
+	for i := start; i < end; i++ {
 		var entry string
-		if c.IsCode(start + i) {
-			entry = vm.OpCode(op).String()
+		if !c.IsCode(i) {
+			entry = fmt.Sprintf("%d", c.code[i])
+		} else if op := vm.OpCode(c.code[i]); isValidImmediateOperand(op, c.GetByte(i+1)) {
+			entry = fmt.Sprintf("%v(%d)", op, c.GetByte(i+1))
+			i++
 		} else {
-			entry = fmt.Sprintf("%d", op)
+			entry = op.String()
 		}
 		builder.WriteString(" ")
 		builder.WriteString(entry)
 	}
 	return builder.String()
+}
+
+// isValidImmediateOperand rejects every operand reading as JUMPDEST or PUSH, so
+// that jumpdest analysis does not need to skip operands. Instructions without
+// an immediate operand have no valid one.
+func isValidImmediateOperand(op vm.OpCode, x byte) bool {
+	switch op {
+	case vm.DUPN, vm.SWAPN:
+		return x <= 90 || 128 <= x
+	case vm.EXCHANGE:
+		return x <= 81 || 128 <= x
+	}
+	return false
 }
