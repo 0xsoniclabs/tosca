@@ -2740,6 +2740,13 @@ func getRulesForCall(
 		effect = FailEffect()
 	}
 
+	// Enumerates empty and non-empty targets, as funding an empty account
+	// creates it, which costs extra. A delegating account is never empty.
+	delegates := delegationDesignator != nil && *delegationDesignator != NoDelegationDesignation
+	if op == vm.CALL && !static && !zeroValue && !delegates {
+		callConditions = append(callConditions, Or(AccountIsEmpty(Param(1)), AccountIsNotEmpty(Param(1))))
+	}
+
 	return rulesFor(instruction{
 		op:         op,
 		name:       name,

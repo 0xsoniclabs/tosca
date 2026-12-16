@@ -203,7 +203,7 @@ func (g *AccountsGenerator) Generate(assignment Assignment, rnd *rand.Rand, acco
 	// Check for conflicts among empty constraints and delegation designator constraints.
 	for _, ddCon := range g.delegationDesignator {
 		if slices.ContainsFunc(g.emptyAccounts, func(c emptyConstraint) bool {
-			return areVariablesClashing(c.address, ddCon.address) && c.empty
+			return areVariablesClashing(c.address, ddCon.address) && c.empty && ddCon.isDelegated
 		}) {
 			return nil, fmt.Errorf("%w, address %v conflicting delegation designator - empty constraints", ErrUnsatisfiable, ddCon.address)
 		}
@@ -312,7 +312,7 @@ func (g *AccountsGenerator) Generate(assignment Assignment, rnd *rand.Rand, acco
 			if con.delegateAccountStatus == tosca.WarmAccess {
 				accountsBuilder.SetWarm(addr)
 			}
-		} else {
+		} else if _, isEmpty := emptyAccounts[calleeAddress]; !isEmpty {
 			// any code segment not being a delegation designator
 			accountsBuilder.SetCode(calleeAddress, NewBytes([]byte{0xab, 0xcd}))
 		}

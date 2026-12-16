@@ -12,6 +12,7 @@ package gen
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -220,6 +221,35 @@ func TestAccountsGenerator_DelegationDesignatorConstraintsAreUsed(t *testing.T) 
 						t.Errorf("Expected address to be warm but it is not")
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestAccountsGenerator_NotDelegatingAccountCanBeEmptyOrNot(t *testing.T) {
+	for _, empty := range []bool{true, false} {
+		t.Run(fmt.Sprintf("empty=%t", empty), func(t *testing.T) {
+			v1 := Variable("v1")
+			generator := NewAccountGenerator()
+			generator.BindToAddressOfNotDelegatingAccount(v1)
+			if empty {
+				generator.BindToAddressOfEmptyAccount(v1)
+			} else {
+				generator.BindToAddressOfNonEmptyAccount(v1)
+			}
+
+			assignment := Assignment{}
+			accounts, err := generator.Generate(assignment, rand.New(0), NewAddressFromInt(8))
+			if err != nil {
+				t.Fatalf("unexpected error during account generation: %v", err)
+			}
+
+			address := NewAddress(assignment[v1])
+			if want, got := empty, accounts.IsEmpty(address); want != got {
+				t.Errorf("unexpected emptiness, wanted %t, got %t", want, got)
+			}
+			if _, isDesignator := ParseDelegationDesignator(accounts.GetCode(address)); isDesignator {
+				t.Errorf("expected the account not to be a delegation designator")
 			}
 		})
 	}
