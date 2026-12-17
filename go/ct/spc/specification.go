@@ -1906,13 +1906,14 @@ func createEffect(s *st.State, callKind tosca.CallKind) {
 	overflow := false
 
 	if s.Revision >= tosca.R12_Shanghai {
-		const (
-			MaxCodeSize     = 24576           // Maximum bytecode to permit for a contract
-			MaxInitCodeSize = 2 * MaxCodeSize // Maximum initcode to permit in a creation transaction and create instructions
+		const InitCodeWordGas = 2 // Once per word of the init code when creating a contract.
 
-			InitCodeWordGas = 2 // Once per word of the init code when creating a contract.
-		)
-		if !sizeU256.IsUint64() || size > MaxInitCodeSize {
+		maxInitCodeSize := uint64(2 * 24576)
+		if s.Revision >= tosca.R16_Amsterdam {
+			maxInitCodeSize = 2 * 65536
+		}
+
+		if !sizeU256.IsUint64() || size > maxInitCodeSize {
 			s.Status = st.Failed
 			return
 		}
