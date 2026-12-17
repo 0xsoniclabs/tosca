@@ -39,7 +39,10 @@ type gasCosts struct {
 	// prices themselves.
 	storageWrite       tosca.Gas
 	storageClearRefund tosca.Gas
-	storageCreation    tosca.Gas // on top of storageWrite
+
+	// State gas, which is only charged since Amsterdam.
+	accountCreationState tosca.Gas
+	storageCreationState tosca.Gas
 }
 
 var preAmsterdamGasCosts = gasCosts{
@@ -50,18 +53,18 @@ var preAmsterdamGasCosts = gasCosts{
 	selfDestructAccountCreation: 25000,
 }
 
-// amsterdamGasCosts mirrors the params.*Amsterdam constants of go-ethereum,
-// except for creating accounts and slots, which EIP-8038 does not reprice.
+// amsterdamGasCosts mirrors the params.*Amsterdam constants of go-ethereum.
 var amsterdamGasCosts = gasCosts{
 	coldAccountAccess:           3000,
 	codeRead:                    warmAccess,
-	createAccess:                12000 + 25000, // the latter for creating the account
+	createAccess:                12000,
 	callValueTransfer:           9000 + callStipend,
-	callAccountCreation:         25000,
-	selfDestructAccountCreation: 9000 + 25000, // writing and creating the account
+	callAccountCreation:         0, // callValueTransfer already pays for writing the account
+	selfDestructAccountCreation: 9000,
 	storageWrite:                10000,
 	storageClearRefund:          11616,
-	storageCreation:             20000,
+	accountCreationState:        120 * 1530, // bytes * cost per byte
+	storageCreationState:        64 * 1530,
 }
 
 func gasCostsOf(revision tosca.Revision) gasCosts {
@@ -104,11 +107,17 @@ func callValueTransferCost(revision tosca.Revision) tosca.Gas {
 	return gasCostsOf(revision).callValueTransfer
 }
 
+func accountCreationStateCost(revision tosca.Revision) tosca.Gas {
+	return gasCostsOf(revision).accountCreationState
+}
+
+// callAccountCreationCost is zero where callValueTransferCost already pays for
+// writing the funded account.
 func callAccountCreationCost(revision tosca.Revision) tosca.Gas {
 	return gasCostsOf(revision).callAccountCreation
 }
 
-// selfDestructAccountCreationCost includes writing the funded account, which a
+// selfDestructAccountCreationCost pays for writing the funded account, which a
 // SELFDESTRUCT has no value transfer cost to cover.
 func selfDestructAccountCreationCost(revision tosca.Revision) tosca.Gas {
 	return gasCostsOf(revision).selfDestructAccountCreation

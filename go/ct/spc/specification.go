@@ -22,6 +22,7 @@ import (
 	"github.com/0xsoniclabs/tosca/go/ct/st"
 	"github.com/0xsoniclabs/tosca/go/tosca"
 	"github.com/0xsoniclabs/tosca/go/tosca/vm"
+	"golang.org/x/crypto/sha3"
 	"golang.org/x/exp/constraints"
 )
 
@@ -585,7 +586,8 @@ func getAllRules() []Rule {
 		}...)
 	}
 
-	// A write is charged on top of the access, and creating a slot on top of both.
+	// A write is charged on top of the access. Creating a slot also charges
+	// state gas, which clearing the slot again refunds.
 	for rev := tosca.R16_Amsterdam; rev <= NewestSupportedRevision; rev++ {
 		const (
 			cold = tosca.Gas(coldStorageAccess)
@@ -593,18 +595,18 @@ func getAllRules() []Rule {
 		)
 		costs := gasCostsOf(rev)
 		write := costs.storageWrite
-		createSlot := costs.storageCreation
+		createSlot := costs.storageCreationState
 		clearRefund := costs.storageClearRefund
 		sstoreRules = append(sstoreRules, []sstoreOpParams{
 			// A slot whose current value differs from its original one is warm.
 			{revision: rev, warm: false, config: tosca.StorageAssigned, gasCost: cold}, // valid for 0 -> 0 -> 0 or X -> X -> X
-			{revision: rev, warm: false, config: tosca.StorageAdded, gasCost: cold + write + createSlot},
+			{revision: rev, warm: false, config: tosca.StorageAdded, gasCost: cold + write, stateCost: createSlot},
 			{revision: rev, warm: false, config: tosca.StorageDeleted, gasCost: cold + write, gasRefund: clearRefund},
 			{revision: rev, warm: false, config: tosca.StorageModified, gasCost: cold + write},
 
 			{revision: rev, warm: true, config: tosca.StorageAssigned, gasCost: warm},
-			{revision: rev, warm: true, config: tosca.StorageAdded, gasCost: warm + write + createSlot},
-			{revision: rev, warm: true, config: tosca.StorageAddedDeleted, gasCost: warm, gasRefund: write + createSlot},
+			{revision: rev, warm: true, config: tosca.StorageAdded, gasCost: warm + write, stateCost: createSlot},
+			{revision: rev, warm: true, config: tosca.StorageAddedDeleted, gasCost: warm, gasRefund: write, stateRefund: createSlot},
 			{revision: rev, warm: true, config: tosca.StorageDeletedRestored, gasCost: warm, gasRefund: write - clearRefund},
 			{revision: rev, warm: true, config: tosca.StorageDeletedAdded, gasCost: warm, gasRefund: -clearRefund},
 			{revision: rev, warm: true, config: tosca.StorageDeleted, gasCost: warm + write, gasRefund: clearRefund},
@@ -1800,8 +1802,10 @@ func getAllRules() []Rule {
 
 	// --- CREATE and CREATE2 ---
 
+	// Whether the new account is empty, and thus charged, is left to the effect.
 	for _, revisions := range repricedRevisionRanges(MinRevision) {
 		revisionBounds := RevisionBounds(revisions.first, revisions.last)
+		reservoirs := reservoirCases(accountCreationStateCost(revisions.first), 0)
 
 		rules = append(rules, rulesFor(instruction{
 			op:        vm.CREATE,
@@ -1821,25 +1825,27 @@ func getAllRules() []Rule {
 			effect: FailEffect(),
 		})...)
 
-		rules = append(rules, rulesFor(instruction{
-			op:        vm.CREATE,
-			name:      "_" + revisions.name(),
-			staticGas: createAccessCost(revisions.first),
-			pops:      3,
-			pushes:    1,
-			conditions: []Condition{
-				revisionBounds,
-				Eq(ReadOnly(), false),
-			},
-			parameters: []Parameter{
-				ValueParameter{},
-				MemoryOffsetParameter{},
-				InitCodeSizeParameter{},
-			},
-			effect: Change(func(s *st.State) {
-				createEffect(s, tosca.Create)
-			}),
-		})...)
+		for _, reservoir := range reservoirs {
+			rules = append(rules, rulesFor(instruction{
+				op:        vm.CREATE,
+				name:      "_" + revisions.name() + reservoir.nameSuffix,
+				staticGas: createAccessCost(revisions.first),
+				pops:      3,
+				pushes:    1,
+				conditions: append([]Condition{
+					revisionBounds,
+					Eq(ReadOnly(), false),
+				}, reservoir.conditions...),
+				parameters: []Parameter{
+					ValueParameter{},
+					MemoryOffsetParameter{},
+					InitCodeSizeParameter{},
+				},
+				effect: Change(func(s *st.State) {
+					createEffect(s, tosca.Create)
+				}),
+			})...)
+		}
 
 		rules = append(rules, rulesFor(instruction{
 			op:        vm.CREATE2,
@@ -1860,26 +1866,28 @@ func getAllRules() []Rule {
 			effect: FailEffect(),
 		})...)
 
-		rules = append(rules, rulesFor(instruction{
-			op:        vm.CREATE2,
-			name:      "_" + revisions.name(),
-			staticGas: createAccessCost(revisions.first),
-			pops:      4,
-			pushes:    1,
-			conditions: []Condition{
-				revisionBounds,
-				Eq(ReadOnly(), false),
-			},
-			parameters: []Parameter{
-				ValueParameter{},
-				MemoryOffsetParameter{},
-				InitCodeSizeParameter{},
-				NumericParameter{},
-			},
-			effect: Change(func(s *st.State) {
-				createEffect(s, tosca.Create2)
-			}),
-		})...)
+		for _, reservoir := range reservoirs {
+			rules = append(rules, rulesFor(instruction{
+				op:        vm.CREATE2,
+				name:      "_" + revisions.name() + reservoir.nameSuffix,
+				staticGas: createAccessCost(revisions.first),
+				pops:      4,
+				pushes:    1,
+				conditions: append([]Condition{
+					revisionBounds,
+					Eq(ReadOnly(), false),
+				}, reservoir.conditions...),
+				parameters: []Parameter{
+					ValueParameter{},
+					MemoryOffsetParameter{},
+					InitCodeSizeParameter{},
+					NumericParameter{},
+				},
+				effect: Change(func(s *st.State) {
+					createEffect(s, tosca.Create2)
+				}),
+			})...)
+		}
 	}
 
 	// --- End ---
@@ -1941,6 +1949,17 @@ func createEffect(s *st.State, callKind tosca.CallKind) {
 		}
 	}
 
+	// Charged before the gas handed to the initialization is determined. The
+	// call depth and nonce checks that may abort a creation are not modeled.
+	accountCreationStateGas := tosca.Gas(0)
+	if s.Accounts.IsEmpty(newContractAddress(callKind, s.CallContext.AccountAddress, saltU256, input)) {
+		accountCreationStateGas = accountCreationStateCost(s.Revision)
+	}
+	if !chargeStateGas(s, accountCreationStateGas) {
+		s.Status = st.Failed
+		return
+	}
+
 	limit := s.Gas - s.Gas/64
 
 	res := s.CallJournal.Call(callKind, tosca.CallParameters{
@@ -1957,12 +1976,32 @@ func createEffect(s *st.State, callKind tosca.CallKind) {
 	s.GasRefund += res.GasRefund
 
 	if !res.Success {
+		refundStateGas(s, accountCreationStateGas)
 		s.Stack.Push(AddressToU256(tosca.Address{}))
 		s.LastCallReturnData = NewBytes(res.Output)
 		return
 	}
 	s.LastCallReturnData = Bytes{}
 	s.Stack.Push(AddressToU256(res.CreatedAddress))
+}
+
+// newContractAddress assumes a nonce of 0, as the CT does not model nonces.
+func newContractAddress(kind tosca.CallKind, sender tosca.Address, salt U256, initCode []byte) tosca.Address {
+	var preimage []byte
+	if kind == tosca.Create2 {
+		saltBytes := salt.Bytes32be()
+		preimage = slices.Concat([]byte{0xff}, sender[:], saltBytes[:], keccak256(initCode))
+	} else {
+		// The RLP encoding of the list [sender, 0].
+		preimage = slices.Concat([]byte{0xd6, 0x94}, sender[:], []byte{0x80})
+	}
+	return tosca.Address(keccak256(preimage)[12:])
+}
+
+func keccak256(data []byte) []byte {
+	hasher := sha3.NewLegacyKeccak256()
+	hasher.Write(data)
+	return hasher.Sum(nil)
 }
 
 func binaryOpWithDynamicCost(
@@ -2266,11 +2305,13 @@ func extCodeCopyEffect(s *st.State, markWarm bool) {
 }
 
 type sstoreOpParams struct {
-	revision  tosca.Revision
-	warm      bool
-	config    tosca.StorageStatus
-	gasCost   tosca.Gas
-	gasRefund tosca.Gas
+	revision    tosca.Revision
+	warm        bool
+	config      tosca.StorageStatus
+	gasCost     tosca.Gas
+	gasRefund   tosca.Gas
+	stateCost   tosca.Gas
+	stateRefund tosca.Gas
 }
 
 func sstoreOpRegular(params sstoreOpParams) []Rule {
@@ -2297,35 +2338,46 @@ func sstoreOpRegular(params sstoreOpParams) []Rule {
 		priceDiff = gasLimit - params.gasCost
 	}
 
-	rules := rulesFor(instruction{
-		name:      name,
-		op:        vm.SSTORE,
-		staticGas: gasLimit,
-		pops:      2,
-		pushes:    0,
-		conditions: append(conditions, []Condition{
-			IsRevision(params.revision),
-			Eq(ReadOnly(), false),
-			StorageConfiguration(params.config, Param(0), Param(1)),
-		}...),
-		parameters: []Parameter{
-			NumericParameter{},
-			NumericParameter{},
-		},
-		effect: Change(func(s *st.State) {
-			// We use the minimum available gas to generate the test cases.
-			// The price difference is added back for configurations with lower gas cost.
-			s.Gas += priceDiff
+	conditions = append(conditions,
+		IsRevision(params.revision),
+		Eq(ReadOnly(), false),
+		StorageConfiguration(params.config, Param(0), Param(1)),
+	)
 
-			s.GasRefund += params.gasRefund
-			key := s.Stack.Pop()
-			value := s.Stack.Pop()
-			s.Storage.SetCurrent(key, value)
-			if s.Revision >= tosca.R09_Berlin {
-				s.Storage.MarkWarm(key)
-			}
-		}),
-	})
+	rules := []Rule{}
+	for _, reservoir := range reservoirCases(params.stateCost, params.stateRefund) {
+		rules = append(rules, rulesFor(instruction{
+			name:       name + reservoir.nameSuffix,
+			op:         vm.SSTORE,
+			staticGas:  gasLimit,
+			pops:       2,
+			pushes:     0,
+			conditions: slices.Concat(conditions, reservoir.conditions),
+			parameters: []Parameter{
+				NumericParameter{},
+				NumericParameter{},
+			},
+			effect: Change(func(s *st.State) {
+				// We use the minimum available gas to generate the test cases.
+				// The price difference is added back for configurations with lower gas cost.
+				s.Gas += priceDiff
+
+				if !chargeStateGas(s, params.stateCost) {
+					s.Status = st.Failed
+					return
+				}
+				refundStateGas(s, params.stateRefund)
+
+				s.GasRefund += params.gasRefund
+				key := s.Stack.Pop()
+				value := s.Stack.Pop()
+				s.Storage.SetCurrent(key, value)
+				if s.Revision >= tosca.R09_Berlin {
+					s.Storage.MarkWarm(key)
+				}
+			}),
+		})...)
+	}
 
 	return rules
 }
@@ -2479,25 +2531,34 @@ func makeSelfDestructRules(
 		name += "_is_not_new_contract"
 	}
 
-	instruction := instruction{
-		op:        vm.SELFDESTRUCT,
-		name:      name,
-		staticGas: 5000,
-		pops:      1,
-		conditions: []Condition{
-			Eq(ReadOnly(), false),
-			IsRevision(revision),
-			originatorHasFundsCondition,
-			hasSelfDestructedCondition,
-			beneficiaryIsEmpty,
-			beneficiaryWarm,
-			isNewContractCondition,
-		},
-		parameters: []Parameter{AddressParameter{}},
-		effect:     Change(selfDestructEffect),
+	conditions := []Condition{
+		Eq(ReadOnly(), false),
+		IsRevision(revision),
+		originatorHasFundsCondition,
+		hasSelfDestructedCondition,
+		beneficiaryIsEmpty,
+		beneficiaryWarm,
+		isNewContractCondition,
 	}
 
-	return rulesFor(instruction)
+	stateCost := tosca.Gas(0)
+	if originatorHasFunds && beneficiaryAccountIsEmpty {
+		stateCost = accountCreationStateCost(revision)
+	}
+
+	rules := []Rule{}
+	for _, reservoir := range reservoirCases(stateCost, 0) {
+		rules = append(rules, rulesFor(instruction{
+			op:         vm.SELFDESTRUCT,
+			name:       name + reservoir.nameSuffix,
+			staticGas:  5000,
+			pops:       1,
+			conditions: slices.Concat(conditions, reservoir.conditions),
+			parameters: []Parameter{AddressParameter{}},
+			effect:     Change(selfDestructEffect),
+		})...)
+	}
+	return rules
 }
 
 func selfDestructEffect(s *st.State) {
@@ -2519,10 +2580,12 @@ func selfDestructEffect(s *st.State) {
 	}
 
 	// Add costs for transferring the remaining balance.
+	stateCost := tosca.Gas(0)
 	if !originatorBalance.IsZero() {
 		// If the target account is empty, the account creation fee is added.
 		if s.Accounts.IsEmpty(beneficiaryAccount) {
 			dynamicCost += selfDestructAccountCreationCost(s.Revision)
+			stateCost = accountCreationStateCost(s.Revision)
 		}
 	}
 
@@ -2532,6 +2595,10 @@ func selfDestructEffect(s *st.State) {
 		return
 	}
 	s.Gas -= dynamicCost
+	if !chargeStateGas(s, stateCost) {
+		s.Status = st.Failed
+		return
+	}
 
 	// Compute the refund.
 	refund := tosca.Gas(0)
@@ -2794,16 +2861,26 @@ func getRulesForCall(
 		callConditions = append(callConditions, Or(AccountIsEmpty(Param(1)), AccountIsNotEmpty(Param(1))))
 	}
 
-	return rulesFor(instruction{
-		op:         op,
-		name:       name,
-		staticGas:  staticGas,
-		pops:       pops,
-		pushes:     1,
-		conditions: callConditions,
-		parameters: parameters,
-		effect:     effect,
-	})
+	// Whether the target is empty, and thus charged, is left to the effect.
+	accountCreation := tosca.Gas(0)
+	if op == vm.CALL && !static && !zeroValue {
+		accountCreation = accountCreationStateCost(revision)
+	}
+
+	rules := []Rule{}
+	for _, reservoir := range reservoirCases(accountCreation, 0) {
+		rules = append(rules, rulesFor(instruction{
+			op:         op,
+			name:       name + reservoir.nameSuffix,
+			staticGas:  staticGas,
+			pops:       pops,
+			pushes:     1,
+			conditions: slices.Concat(callConditions, reservoir.conditions),
+			parameters: parameters,
+			effect:     effect,
+		})...)
+	}
+	return rules
 }
 
 func callEffect(s *st.State, addrAccessCost tosca.Gas, op vm.OpCode) {
@@ -2837,8 +2914,10 @@ func callEffect(s *st.State, addrAccessCost tosca.Gas, op vm.OpCode) {
 
 	// If an account is implicitly created, this costs extra.
 	valueToEmptyAccountCost := tosca.Gas(0)
+	accountCreationStateGas := tosca.Gas(0)
 	if !isValueZero && s.Accounts.IsEmpty(target.Bytes20be()) && op != vm.CALLCODE {
 		valueToEmptyAccountCost = callAccountCreationCost(s.Revision)
+		accountCreationStateGas = accountCreationStateCost(s.Revision)
 	}
 
 	// Apply costs releated to delegate designator.
@@ -2871,6 +2950,10 @@ func callEffect(s *st.State, addrAccessCost tosca.Gas, op vm.OpCode) {
 		return
 	}
 	s.Gas -= dynamicGas
+	if !chargeStateGas(s, accountCreationStateGas) {
+		s.Status = st.Failed
+		return
+	}
 
 	if s.Revision >= tosca.R09_Berlin {
 		s.Accounts.MarkWarm(target.Bytes20be())
@@ -2903,6 +2986,7 @@ func callEffect(s *st.State, addrAccessCost tosca.Gas, op vm.OpCode) {
 	if !isValueZero {
 		balance := s.Accounts.GetBalance(s.CallContext.AccountAddress)
 		if balance.Lt(value) {
+			refundStateGas(s, accountCreationStateGas)
 			s.Stack.Push(NewU256(0))
 			s.LastCallReturnData = Bytes{}
 			return
@@ -2957,16 +3041,9 @@ func callEffect(s *st.State, addrAccessCost tosca.Gas, op vm.OpCode) {
 	if res.Success {
 		s.Stack.Push(NewU256(1))
 	} else {
+		refundStateGas(s, accountCreationStateGas)
 		s.Stack.Push(NewU256(0))
 	}
-}
-
-// absorbStateGas applies the net state-gas charge of a nested call that was
-// handed the whole reservoir. A net refund first repays borrowed gas.
-func absorbStateGas(s *st.State, charged tosca.Gas) {
-	s.Gas += min(max(0, -s.StateGas), max(0, -charged))
-	s.StateGas -= charged
-	s.StateGasCharged += charged
 }
 
 func sumWithOverflow[T constraints.Integer](values ...T) (T, bool) {

@@ -11,6 +11,7 @@
 package spc
 
 import (
+	"encoding/hex"
 	"fmt"
 	"math"
 	"regexp"
@@ -465,34 +466,52 @@ func TestSpecification_OpsWithDynamicCostHandleOverflowSizes(t *testing.T) {
 	}
 }
 
-func TestAbsorbStateGas(t *testing.T) {
+func TestNewContractAddress(t *testing.T) {
 	tests := map[string]struct {
-		stateGas, charged, wantStateGas, wantRepaid tosca.Gas
+		kind     tosca.CallKind
+		sender   string
+		salt     common.U256
+		initCode string
+		want     string
 	}{
-		"charge covered by reservoir": {stateGas: 100, charged: 30, wantStateGas: 70},
-		"charge borrowing gas":        {stateGas: 100, charged: 130, wantStateGas: -30},
-		"charge while borrowing":      {stateGas: -20, charged: 30, wantStateGas: -50},
-		"refund refilling reservoir":  {stateGas: 100, charged: -30, wantStateGas: 130},
-		"refund repaying borrowed":    {stateGas: -50, charged: -30, wantStateGas: -20, wantRepaid: 30},
-		"refund repaying and filling": {stateGas: -20, charged: -30, wantStateGas: 10, wantRepaid: 20},
+		"create": {
+			kind:   tosca.Create,
+			sender: "6ac7ea33f8831ea9dcc53393aaa88b25a785dbf0",
+			want:   "cd234a471b72ba2f1ccf0a70fcaba648a5eecd8d",
+		},
+		// The cases of create2 are examples of EIP-1014.
+		"create2 from zero": {
+			kind:     tosca.Create2,
+			sender:   "0000000000000000000000000000000000000000",
+			initCode: "00",
+			want:     "4d1a2e2bb4f88f0250f26ffff098b0b30b26bf38",
+		},
+		"create2 with salt": {
+			kind:     tosca.Create2,
+			sender:   "00000000000000000000000000000000deadbeef",
+			salt:     common.NewU256(0xcafebabe),
+			initCode: "deadbeef",
+			want:     "60f3f640a8508fc6a86d45df051962668e1e8ac7",
+		},
+		"create2 without init code": {
+			kind:   tosca.Create2,
+			sender: "0000000000000000000000000000000000000000",
+			want:   "e33c0c7f7df4809055c3eba6c09cfe4baf1bd9e0",
+		},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			state := st.NewState(st.NewCode([]byte{}))
-			state.Gas = 1000
-			state.StateGas = test.stateGas
-			state.StateGasCharged = 5
-
-			absorbStateGas(state, test.charged)
-
-			if want, got := test.wantStateGas, state.StateGas; want != got {
-				t.Errorf("unexpected state gas, wanted %d, got %d", want, got)
+			sender, err := hex.DecodeString(test.sender)
+			if err != nil {
+				t.Fatalf("invalid sender: %v", err)
 			}
-			if want, got := 5+test.charged, state.StateGasCharged; want != got {
-				t.Errorf("unexpected state gas charged, wanted %d, got %d", want, got)
+			initCode, err := hex.DecodeString(test.initCode)
+			if err != nil {
+				t.Fatalf("invalid init code: %v", err)
 			}
-			if want, got := 1000+test.wantRepaid, state.Gas; want != got {
-				t.Errorf("unexpected gas, wanted %d, got %d", want, got)
+			got := newContractAddress(test.kind, tosca.Address(sender), test.salt, initCode)
+			if want, got := test.want, hex.EncodeToString(got[:]); want != got {
+				t.Errorf("unexpected address, wanted %s, got %s", want, got)
 			}
 		})
 	}
@@ -535,6 +554,15 @@ func TestSpecification_NestedCallsForwardTheReservoirAndAbsorbTheCharge(t *testi
 						GasCosts:        1000,
 						StateGasCharged: charged,
 					}}
+					if op == vm.CREATE || op == vm.CREATE2 {
+						// An existing destination is not charged for its account creation.
+						kind := tosca.Create
+						if op == vm.CREATE2 {
+							kind = tosca.Create2
+						}
+						destination := newContractAddress(kind, state.CallContext.AccountAddress, common.NewU256(0), nil)
+						state.Accounts.SetBalance(destination, common.NewU256(1))
+					}
 
 					matched := false
 					for _, rule := range allRules {
