@@ -320,30 +320,32 @@ func getAllRules() []Rule {
 	// --- BALANCE ---
 
 	// cold
-	rules = append(rules, rulesFor(instruction{
-		op:        vm.BALANCE,
-		staticGas: 0 + 2600, // 2600 dynamic cost for cold address
-		pops:      1,
-		pushes:    1,
-		conditions: []Condition{
-			RevisionBounds(tosca.R09_Berlin, NewestSupportedRevision),
-			IsAddressCold(Param(0)),
-		},
-		parameters: []Parameter{
-			AddressParameter{},
-		},
-		effect: Change(func(s *st.State) {
-			address := NewAddress(s.Stack.Pop())
-			s.Stack.Push(s.Accounts.GetBalance(address))
-			s.Accounts.MarkWarm(address)
-		}),
-		name: "_cold",
-	})...)
+	for _, revisions := range repricedRevisionRanges(tosca.R09_Berlin) {
+		rules = append(rules, rulesFor(instruction{
+			op:        vm.BALANCE,
+			staticGas: 0 + coldAccountAccessCost(revisions.first), // dynamic cost for cold address
+			pops:      1,
+			pushes:    1,
+			conditions: []Condition{
+				RevisionBounds(revisions.first, revisions.last),
+				IsAddressCold(Param(0)),
+			},
+			parameters: []Parameter{
+				AddressParameter{},
+			},
+			effect: Change(func(s *st.State) {
+				address := NewAddress(s.Stack.Pop())
+				s.Stack.Push(s.Accounts.GetBalance(address))
+				s.Accounts.MarkWarm(address)
+			}),
+			name: "_cold_" + revisions.name(),
+		})...)
+	}
 
 	// warm
 	rules = append(rules, rulesFor(instruction{
 		op:        vm.BALANCE,
-		staticGas: 0 + 100, // 100 dynamic cost for warm address
+		staticGas: 0 + warmAccess, // dynamic cost for warm address
 		pops:      1,
 		pushes:    1,
 		conditions: []Condition{
@@ -463,7 +465,7 @@ func getAllRules() []Rule {
 	// cold
 	rules = append(rules, rulesFor(instruction{
 		op:        vm.SLOAD,
-		staticGas: 100 + 2000, // 2000 are from the dynamic cost of cold mem
+		staticGas: coldStorageAccess,
 		pops:      1,
 		pushes:    1,
 		conditions: []Condition{
@@ -484,7 +486,7 @@ func getAllRules() []Rule {
 	// warm
 	rules = append(rules, rulesFor(instruction{
 		op:        vm.SLOAD,
-		staticGas: 100,
+		staticGas: warmAccess,
 		pops:      1,
 		pushes:    1,
 		conditions: []Condition{
@@ -557,7 +559,7 @@ func getAllRules() []Rule {
 		{revision: tosca.R09_Berlin, warm: true, config: tosca.StorageModifiedRestored, gasCost: 100, gasRefund: 2800},
 	}
 
-	for rev := tosca.R10_London; rev <= NewestSupportedRevision; rev++ {
+	for rev := tosca.R10_London; rev <= tosca.R15_Osaka; rev++ {
 		// Certain storage configurations imply warm access. Not all
 		// combinations are possible; invalid ones are marked below.
 		sstoreRules = append(sstoreRules, []sstoreOpParams{
@@ -580,6 +582,35 @@ func getAllRules() []Rule {
 			{revision: rev, warm: true, config: tosca.StorageModified, gasCost: 2900},
 			{revision: rev, warm: true, config: tosca.StorageModifiedDeleted, gasCost: 100, gasRefund: 4800},
 			{revision: rev, warm: true, config: tosca.StorageModifiedRestored, gasCost: 100, gasRefund: 2800},
+		}...)
+	}
+
+	// A write is charged on top of the access, and creating a slot on top of both.
+	for rev := tosca.R16_Amsterdam; rev <= NewestSupportedRevision; rev++ {
+		const (
+			cold = tosca.Gas(coldStorageAccess)
+			warm = tosca.Gas(warmAccess)
+		)
+		costs := gasCostsOf(rev)
+		write := costs.storageWrite
+		createSlot := costs.storageCreation
+		clearRefund := costs.storageClearRefund
+		sstoreRules = append(sstoreRules, []sstoreOpParams{
+			// A slot whose current value differs from its original one is warm.
+			{revision: rev, warm: false, config: tosca.StorageAssigned, gasCost: cold}, // valid for 0 -> 0 -> 0 or X -> X -> X
+			{revision: rev, warm: false, config: tosca.StorageAdded, gasCost: cold + write + createSlot},
+			{revision: rev, warm: false, config: tosca.StorageDeleted, gasCost: cold + write, gasRefund: clearRefund},
+			{revision: rev, warm: false, config: tosca.StorageModified, gasCost: cold + write},
+
+			{revision: rev, warm: true, config: tosca.StorageAssigned, gasCost: warm},
+			{revision: rev, warm: true, config: tosca.StorageAdded, gasCost: warm + write + createSlot},
+			{revision: rev, warm: true, config: tosca.StorageAddedDeleted, gasCost: warm, gasRefund: write + createSlot},
+			{revision: rev, warm: true, config: tosca.StorageDeletedRestored, gasCost: warm, gasRefund: write - clearRefund},
+			{revision: rev, warm: true, config: tosca.StorageDeletedAdded, gasCost: warm, gasRefund: -clearRefund},
+			{revision: rev, warm: true, config: tosca.StorageDeleted, gasCost: warm + write, gasRefund: clearRefund},
+			{revision: rev, warm: true, config: tosca.StorageModified, gasCost: warm + write},
+			{revision: rev, warm: true, config: tosca.StorageModifiedDeleted, gasCost: warm, gasRefund: clearRefund},
+			{revision: rev, warm: true, config: tosca.StorageModifiedRestored, gasCost: warm, gasRefund: write},
 		}...)
 	}
 
@@ -1163,48 +1194,52 @@ func getAllRules() []Rule {
 
 	// --- EXTCODESIZE ---
 
-	// cold
-	rules = append(rules, rulesFor(instruction{
-		op:        vm.EXTCODESIZE,
-		staticGas: 0 + 2600, // 2600 dynamic cost for cold address
-		pops:      1,
-		pushes:    1,
-		conditions: []Condition{
-			RevisionBounds(tosca.R09_Berlin, NewestSupportedRevision),
-			IsAddressCold(Param(0)),
-		},
-		parameters: []Parameter{
-			AddressParameter{},
-		},
-		effect: Change(func(s *st.State) {
-			address := NewAddress(s.Stack.Pop())
-			size := s.Accounts.GetCode(address).Length()
-			s.Stack.Push(NewU256(uint64(size)))
-			s.Accounts.MarkWarm(address)
-		}),
-		name: "_cold",
-	})...)
+	for _, revisions := range repricedRevisionRanges(tosca.R09_Berlin) {
+		codeRead := codeReadCost(revisions.first)
 
-	// warm
-	rules = append(rules, rulesFor(instruction{
-		op:        vm.EXTCODESIZE,
-		staticGas: 0 + 100, // 100 dynamic cost for warm address
-		pops:      1,
-		pushes:    1,
-		conditions: []Condition{
-			RevisionBounds(tosca.R09_Berlin, NewestSupportedRevision),
-			IsAddressWarm(Param(0)),
-		},
-		parameters: []Parameter{
-			AddressParameter{},
-		},
-		effect: Change(func(s *st.State) {
-			address := NewAddress(s.Stack.Pop())
-			size := s.Accounts.GetCode(address).Length()
-			s.Stack.Push(NewU256(uint64(size)))
-		}),
-		name: "_warm",
-	})...)
+		// cold
+		rules = append(rules, rulesFor(instruction{
+			op:        vm.EXTCODESIZE,
+			staticGas: codeRead + coldAccountAccessCost(revisions.first), // dynamic cost for cold address
+			pops:      1,
+			pushes:    1,
+			conditions: []Condition{
+				RevisionBounds(revisions.first, revisions.last),
+				IsAddressCold(Param(0)),
+			},
+			parameters: []Parameter{
+				AddressParameter{},
+			},
+			effect: Change(func(s *st.State) {
+				address := NewAddress(s.Stack.Pop())
+				size := s.Accounts.GetCode(address).Length()
+				s.Stack.Push(NewU256(uint64(size)))
+				s.Accounts.MarkWarm(address)
+			}),
+			name: "_cold_" + revisions.name(),
+		})...)
+
+		// warm
+		rules = append(rules, rulesFor(instruction{
+			op:        vm.EXTCODESIZE,
+			staticGas: codeRead + warmAccess, // dynamic cost for warm address
+			pops:      1,
+			pushes:    1,
+			conditions: []Condition{
+				RevisionBounds(revisions.first, revisions.last),
+				IsAddressWarm(Param(0)),
+			},
+			parameters: []Parameter{
+				AddressParameter{},
+			},
+			effect: Change(func(s *st.State) {
+				address := NewAddress(s.Stack.Pop())
+				size := s.Accounts.GetCode(address).Length()
+				s.Stack.Push(NewU256(uint64(size)))
+			}),
+			name: "_warm_" + revisions.name(),
+		})...)
+	}
 
 	// pre Berlin
 	rules = append(rules, rulesFor(instruction{
@@ -1228,47 +1263,51 @@ func getAllRules() []Rule {
 
 	// --- EXTCODECOPY ---
 
-	// cold
-	rules = append(rules, rulesFor(instruction{
-		op:        vm.EXTCODECOPY,
-		staticGas: 2600,
-		pops:      4,
-		pushes:    0,
-		conditions: []Condition{
-			RevisionBounds(tosca.R09_Berlin, NewestSupportedRevision),
-			IsAddressCold(Param(0)),
-		},
-		parameters: []Parameter{
-			AddressParameter{},
-			MemoryOffsetParameter{},
-			DataOffsetParameter{},
-			SizeParameter{}},
-		effect: Change(func(s *st.State) {
-			extCodeCopyEffect(s, true)
-		}),
-		name: "_cold",
-	})...)
+	for _, revisions := range repricedRevisionRanges(tosca.R09_Berlin) {
+		codeRead := codeReadCost(revisions.first)
 
-	// warm
-	rules = append(rules, rulesFor(instruction{
-		op:        vm.EXTCODECOPY,
-		staticGas: 100,
-		pops:      4,
-		pushes:    0,
-		conditions: []Condition{
-			RevisionBounds(tosca.R09_Berlin, NewestSupportedRevision),
-			IsAddressWarm(Param(0)),
-		},
-		parameters: []Parameter{
-			AddressParameter{},
-			MemoryOffsetParameter{},
-			DataOffsetParameter{},
-			SizeParameter{}},
-		effect: Change(func(s *st.State) {
-			extCodeCopyEffect(s, false)
-		}),
-		name: "_warm",
-	})...)
+		// cold
+		rules = append(rules, rulesFor(instruction{
+			op:        vm.EXTCODECOPY,
+			staticGas: codeRead + coldAccountAccessCost(revisions.first),
+			pops:      4,
+			pushes:    0,
+			conditions: []Condition{
+				RevisionBounds(revisions.first, revisions.last),
+				IsAddressCold(Param(0)),
+			},
+			parameters: []Parameter{
+				AddressParameter{},
+				MemoryOffsetParameter{},
+				DataOffsetParameter{},
+				SizeParameter{}},
+			effect: Change(func(s *st.State) {
+				extCodeCopyEffect(s, true)
+			}),
+			name: "_cold_" + revisions.name(),
+		})...)
+
+		// warm
+		rules = append(rules, rulesFor(instruction{
+			op:        vm.EXTCODECOPY,
+			staticGas: codeRead + warmAccess,
+			pops:      4,
+			pushes:    0,
+			conditions: []Condition{
+				RevisionBounds(revisions.first, revisions.last),
+				IsAddressWarm(Param(0)),
+			},
+			parameters: []Parameter{
+				AddressParameter{},
+				MemoryOffsetParameter{},
+				DataOffsetParameter{},
+				SizeParameter{}},
+			effect: Change(func(s *st.State) {
+				extCodeCopyEffect(s, false)
+			}),
+			name: "_warm_" + revisions.name(),
+		})...)
+	}
 
 	// pre Berlin
 	rules = append(rules, rulesFor(instruction{
@@ -1422,7 +1461,7 @@ func getAllRules() []Rule {
 		for _, warm := range []bool{true, false} {
 			for _, isEmpty := range []bool{true, false} {
 				name := "_" + revision.String()
-				staticGas := tosca.Gas(100) // warm access
+				staticGas := tosca.Gas(warmAccess)
 				conditions := []Condition{IsRevision(revision)}
 
 				if warm {
@@ -1430,7 +1469,7 @@ func getAllRules() []Rule {
 					conditions = append(conditions, IsAddressWarm(Param(0)))
 				} else {
 					name += "_cold"
-					staticGas = 2600
+					staticGas = coldAccountAccessCost(revision)
 					conditions = append(conditions, IsAddressCold(Param(0)))
 				}
 
@@ -1759,81 +1798,89 @@ func getAllRules() []Rule {
 		effect: FailEffect(),
 	})...)
 
-	// --- CREATE ---
+	// --- CREATE and CREATE2 ---
 
-	rules = append(rules, rulesFor(instruction{
-		op:        vm.CREATE,
-		name:      "_static",
-		staticGas: 32000,
-		pops:      3,
-		pushes:    1,
-		conditions: []Condition{
-			Eq(ReadOnly(), true),
-		},
-		parameters: []Parameter{
-			ValueParameter{},
-			MemoryOffsetParameter{},
-			InitCodeSizeParameter{},
-		},
-		effect: FailEffect(),
-	})...)
+	for _, revisions := range repricedRevisionRanges(MinRevision) {
+		revisionBounds := RevisionBounds(revisions.first, revisions.last)
 
-	rules = append(rules, rulesFor(instruction{
-		op:        vm.CREATE,
-		staticGas: 32000,
-		pops:      3,
-		pushes:    1,
-		conditions: []Condition{
-			Eq(ReadOnly(), false),
-		},
-		parameters: []Parameter{
-			ValueParameter{},
-			MemoryOffsetParameter{},
-			InitCodeSizeParameter{},
-		},
-		effect: Change(func(s *st.State) {
-			createEffect(s, tosca.Create)
-		}),
-	})...)
+		rules = append(rules, rulesFor(instruction{
+			op:        vm.CREATE,
+			name:      "_static_" + revisions.name(),
+			staticGas: createAccessCost(revisions.first),
+			pops:      3,
+			pushes:    1,
+			conditions: []Condition{
+				revisionBounds,
+				Eq(ReadOnly(), true),
+			},
+			parameters: []Parameter{
+				ValueParameter{},
+				MemoryOffsetParameter{},
+				InitCodeSizeParameter{},
+			},
+			effect: FailEffect(),
+		})...)
 
-	// --- CREATE2 ---
+		rules = append(rules, rulesFor(instruction{
+			op:        vm.CREATE,
+			name:      "_" + revisions.name(),
+			staticGas: createAccessCost(revisions.first),
+			pops:      3,
+			pushes:    1,
+			conditions: []Condition{
+				revisionBounds,
+				Eq(ReadOnly(), false),
+			},
+			parameters: []Parameter{
+				ValueParameter{},
+				MemoryOffsetParameter{},
+				InitCodeSizeParameter{},
+			},
+			effect: Change(func(s *st.State) {
+				createEffect(s, tosca.Create)
+			}),
+		})...)
 
-	rules = append(rules, rulesFor(instruction{
-		op:        vm.CREATE2,
-		name:      "_static",
-		staticGas: 32000,
-		pops:      3,
-		pushes:    1,
-		conditions: []Condition{
-			Eq(ReadOnly(), true),
-		},
-		parameters: []Parameter{
-			ValueParameter{},
-			MemoryOffsetParameter{},
-			InitCodeSizeParameter{},
-			NumericParameter{},
-		},
-		effect: FailEffect(),
-	})...)
+		rules = append(rules, rulesFor(instruction{
+			op:        vm.CREATE2,
+			name:      "_static_" + revisions.name(),
+			staticGas: createAccessCost(revisions.first),
+			pops:      4,
+			pushes:    1,
+			conditions: []Condition{
+				revisionBounds,
+				Eq(ReadOnly(), true),
+			},
+			parameters: []Parameter{
+				ValueParameter{},
+				MemoryOffsetParameter{},
+				InitCodeSizeParameter{},
+				NumericParameter{},
+			},
+			effect: FailEffect(),
+		})...)
 
-	rules = append(rules, rulesFor(instruction{
-		op:        vm.CREATE2,
-		staticGas: 32000,
-		pops:      4,
-		pushes:    1,
-		conditions: []Condition{
-			Eq(ReadOnly(), false),
-		},
-		parameters: []Parameter{
-			ValueParameter{},
-			MemoryOffsetParameter{},
-			InitCodeSizeParameter{},
-			NumericParameter{},
-		},
-		effect: Change(func(s *st.State) {
-			createEffect(s, tosca.Create2)
-		}),
-	})...)
+		rules = append(rules, rulesFor(instruction{
+			op:        vm.CREATE2,
+			name:      "_" + revisions.name(),
+			staticGas: createAccessCost(revisions.first),
+			pops:      4,
+			pushes:    1,
+			conditions: []Condition{
+				revisionBounds,
+				Eq(ReadOnly(), false),
+			},
+			parameters: []Parameter{
+				ValueParameter{},
+				MemoryOffsetParameter{},
+				InitCodeSizeParameter{},
+				NumericParameter{},
+			},
+			effect: Change(func(s *st.State) {
+				createEffect(s, tosca.Create2)
+			}),
+		})...)
+	}
 
 	// --- End ---
 
@@ -2467,7 +2514,7 @@ func selfDestructEffect(s *st.State) {
 
 	// Add warm-up costs if the beneficiary account is cold.
 	if s.Revision > tosca.R07_Istanbul && !s.Accounts.IsWarm(beneficiaryAccount) {
-		dynamicCost += 2600
+		dynamicCost += coldAccountAccessCost(s.Revision)
 		s.Accounts.MarkWarm(beneficiaryAccount)
 	}
 
@@ -2475,7 +2522,7 @@ func selfDestructEffect(s *st.State) {
 	if !originatorBalance.IsZero() {
 		// If the target account is empty, the account creation fee is added.
 		if s.Accounts.IsEmpty(beneficiaryAccount) {
-			dynamicCost += 25000
+			dynamicCost += selfDestructAccountCreationCost(s.Revision)
 		}
 	}
 
@@ -2651,9 +2698,9 @@ func getRulesForCall(
 	} else if revision >= tosca.R09_Berlin {
 		staticGas = 0
 		if warm {
-			addressAccessCost = 100
+			addressAccessCost = warmAccess
 		} else {
-			addressAccessCost = 2600
+			addressAccessCost = coldAccountAccessCost(revision)
 		}
 	}
 
@@ -2785,13 +2832,13 @@ func callEffect(s *st.State, addrAccessCost tosca.Gas, op vm.OpCode) {
 	// Compute the value transfer costs.
 	positiveValueCost := tosca.Gas(0)
 	if !isValueZero {
-		positiveValueCost = 9000
+		positiveValueCost = callValueTransferCost(s.Revision)
 	}
 
 	// If an account is implicitly created, this costs extra.
 	valueToEmptyAccountCost := tosca.Gas(0)
 	if !isValueZero && s.Accounts.IsEmpty(target.Bytes20be()) && op != vm.CALLCODE {
-		valueToEmptyAccountCost = 25000
+		valueToEmptyAccountCost = callAccountCreationCost(s.Revision)
 	}
 
 	// Apply costs releated to delegate designator.
@@ -2803,10 +2850,10 @@ func callEffect(s *st.State, addrAccessCost tosca.Gas, op vm.OpCode) {
 		delegateAddress, isDelegate := ParseDelegationDesignator(targetCode)
 		if isDelegate {
 			if s.Accounts.IsWarm(delegateAddress) {
-				delegationDesignatorAccessCost = 100
+				delegationDesignatorAccessCost = warmAccess
 			} else {
 				s.Accounts.MarkWarm(delegateAddress)
-				delegationDesignatorAccessCost = 2600
+				delegationDesignatorAccessCost = coldAccountAccessCost(s.Revision)
 			}
 		}
 	}
@@ -2843,7 +2890,7 @@ func callEffect(s *st.State, addrAccessCost tosca.Gas, op vm.OpCode) {
 	// If value is transferred, a stipend is granted.
 	stipend := tosca.Gas(0)
 	if !isValueZero {
-		stipend = 2300
+		stipend = callStipend
 	}
 	s.Gas += stipend
 
