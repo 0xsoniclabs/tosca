@@ -32,9 +32,10 @@ performance = [
     "code-analysis-cache",
     "alloc-reuse",
     "unsafe-hints",
+    "simd",
     "switch-conversion-dispatch",
 ]
-# the optimizations of `performance` with `fn-ptr-conversion-dispatch` and `tail-call` in place of `switch-conversion-dispatch`, plus the ones that require nightly rust
+# the optimizations of `performance` with `fn-ptr-conversion-dispatch` and `tail-call` in place of `switch-conversion-dispatch`, requires nightly rust
 performance-nightly = [
     "mimalloc",
     "hash-cache",
@@ -52,11 +53,11 @@ hash-cache = ["dep:rapidhash", "dep:lru"]
 code-analysis-cache = ["dep:nohash-hasher", "dep:lru"]
 alloc-reuse = []
 unsafe-hints = []
+simd = ["dep:wide"]
 switch-conversion-dispatch = []
 fn-ptr-conversion-dispatch = []
 # nightly only optimizations
 tail-call = []
-simd = []
 
 # code only used by other crates: mocks outside of `cfg(test)` and `Arbitrary` impls for the fuzz targets
 mock = ["dep:mockall"]
@@ -75,6 +76,7 @@ mimalloc = { version = "0.1.52", features = ["v2"], optional = true }
 lru = { version = "0.18.2", optional = true }
 nohash-hasher = { version = "0.2.0", optional = true }
 rapidhash = { version = "4.5.1", optional = true }
+wide = { version = "1.8.0", optional = true }
 
 [dev-dependencies]
 # workaround for enabling mock feature also in integration tests

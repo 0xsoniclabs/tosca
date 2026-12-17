@@ -175,17 +175,7 @@ impl<const STEPPABLE: bool> CodeAnalysis<STEPPABLE> {
                     index += 1;
                 }
                 CodeByteType::Push => {
-                    // Copying a fixed size window of the code to offset `32 - data_len` right
-                    // aligns the push data in the first 32 bytes of the buffer. Unlike a copy of
-                    // `data_len` bytes this does not compile to a call to memcpy.
-                    let mut buf = [0; 64];
-                    if let Some(window) = code.get(pc..pc + 32) {
-                        buf[32 - data_len..64 - data_len].copy_from_slice(window);
-                    } else {
-                        let avail = code.len() - pc;
-                        buf[32 - data_len..32 - data_len + avail].copy_from_slice(&code[pc..]);
-                    }
-                    let data = u256::from_be_bytes_words(*buf[..32].as_array().unwrap());
+                    let data = u256::from_be_prefix(&code[pc..]) >> u256::from(256 - 8 * data_len);
                     entries[index].write(OpFnData::func(op, data, pc - 1));
                     index += 1;
 
