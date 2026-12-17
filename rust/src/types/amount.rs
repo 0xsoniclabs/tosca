@@ -160,7 +160,21 @@ impl Add for u256 {
     type Output = Self;
 
     fn add(self, rhs: Self) -> Self::Output {
-        Self(self.0.wrapping_add(rhs.0))
+        let sum = Self(self.0.wrapping_add(rhs.0));
+        std::cfg_select! {
+            // The sum is stored from a vector register, so adding there saves moving it. Small
+            // values do not carry from one lane to the next.
+            feature = "simd" => {
+                let lanes = self.lanes() + rhs.lanes();
+                Self::from_lanes(if (self | rhs).is_small() {
+                    lanes
+                } else {
+                    std::hint::cold_path();
+                    sum.lanes()
+                })
+            }
+            _ => sum,
+        }
     }
 }
 
@@ -168,7 +182,20 @@ impl Sub for u256 {
     type Output = Self;
 
     fn sub(self, rhs: Self) -> Self::Output {
-        Self(self.0.wrapping_sub(rhs.0))
+        let difference = Self(self.0.wrapping_sub(rhs.0));
+        std::cfg_select! {
+            // See the addition. The difference of small values is small unless it borrows.
+            feature = "simd" => {
+                let lanes = self.lanes() - rhs.lanes();
+                Self::from_lanes(if (self | rhs | Self::from_lanes(lanes)).is_small() {
+                    lanes
+                } else {
+                    std::hint::cold_path();
+                    difference.lanes()
+                })
+            }
+            _ => difference,
+        }
     }
 }
 
@@ -435,6 +462,18 @@ impl u256 {
         u64x4::from_ne_bytes(self.0.to_ne_bytes())
     }
 
+    /// Creates a [`u256`] from the vector that [`Self::lanes`] returns for it.
+    #[cfg(feature = "simd")]
+    fn from_lanes(lanes: u64x4) -> Self {
+        Self(U256::from_ne_bytes(lanes.to_ne_bytes()))
+    }
+
+    /// Returns whether the value is below 2^63.
+    #[cfg(feature = "simd")]
+    fn is_small(self) -> bool {
+        self.lanes() & Self(U256::MAX << 63u32).lanes() == u64x4::splat(0)
+    }
+
     pub fn from_be_bytes(bytes: [u8; 32]) -> Self {
         std::cfg_select! {
             // With `simd` the bytes are reversed in a vector register rather than word by word. On
@@ -616,7 +655,15 @@ mod tests {
     }
 
     #[rstest]
+    #[case::add(u256::from(7u8) + u256::from(2u8), u256::from(9u8))]
+    #[case::add_carries_out_of_the_lowest_word(
+        u256::from(1u64 << 63) + u256::from(1u64 << 63),
+        u256::ONE << u256::from(64u8)
+    )]
+    #[case::add_carries_through_every_word((u256::MAX >> u256::ONE) + u256::ONE, SIGNED_MIN)]
     #[case::add_wraps_around(u256::MAX + u256::ONE, u256::ZERO)]
+    #[case::sub(u256::from(7u8) - u256::from(2u8), u256::from(5u8))]
+    #[case::sub_borrows_from_every_word(SIGNED_MIN - u256::ONE, u256::MAX >> u256::ONE)]
     #[case::sub_wraps_around(u256::ZERO - u256::ONE, u256::MAX)]
     #[case::mul_wraps_around(u256::MAX * u256::from(2u8), u256::MAX - u256::ONE)]
     #[case::div(u256::from(7u8) / u256::from(2u8), u256::from(3u8))]
@@ -859,6 +906,17 @@ mod tests {
     #[test]
     fn least_significant_byte_returns_the_last_byte() {
         assert_eq!(u256::from(0x1234u32).least_significant_byte(), 0x34);
+    }
+
+    #[cfg(feature = "simd")]
+    #[rstest]
+    #[case::below_the_bound(u256::from(u64::MAX >> 1), true)]
+    #[case::bound(u256::from(1u64 << 63), false)]
+    #[case::word_1(u256::ONE << u256::from(64u8), false)]
+    #[case::word_2(TWO_POW_128, false)]
+    #[case::word_3(u256::ONE << u256::from(192u8), false)]
+    fn is_small(#[case] value: u256, #[case] expected: bool) {
+        assert_eq!(value.is_small(), expected);
     }
 
     #[test]
