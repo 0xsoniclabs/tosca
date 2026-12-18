@@ -271,18 +271,10 @@ func getAllRules() []Rule {
 		}),
 	})...)
 
-	rules = append(rules, []Rule{
-		{
-			Name: "CLZ_invalid_revision",
-			Condition: And(
-				RevisionBounds(tosca.R07_Istanbul, tosca.R14_Prague),
-				Eq(Status(), st.Running),
-				Eq(Op(Pc()), vm.CLZ),
-				IsCode(Pc()),
-			),
-			Effect: FailEffect(),
-		},
-	}...)
+	rules = append(rules, unavailableOp(
+		instruction{op: vm.CLZ, staticGas: 5, pops: 1, pushes: 1},
+		tosca.R07_Istanbul, tosca.R14_Prague,
+	)...)
 
 	// --- SHA3 ---
 
@@ -842,16 +834,10 @@ func getAllRules() []Rule {
 		}),
 	})...)
 
-	rules = append(rules, Rule{
-		Name: "tload_pre_cancun",
-		Condition: And(
-			RevisionBounds(tosca.R07_Istanbul, tosca.R12_Shanghai),
-			Eq(Status(), st.Running),
-			Eq(Op(Pc()), vm.TLOAD),
-			IsCode(Pc()),
-		),
-		Effect: FailEffect(),
-	})
+	rules = append(rules, unavailableOp(
+		instruction{op: vm.TLOAD, staticGas: 100, pops: 1, pushes: 1},
+		tosca.R07_Istanbul, tosca.R12_Shanghai,
+	)...)
 
 	// --- TSTORE ---
 
@@ -897,16 +883,10 @@ func getAllRules() []Rule {
 		}),
 	})...)
 
-	rules = append(rules, Rule{
-		Name: "tstore_pre_cancun",
-		Condition: And(
-			RevisionBounds(tosca.R07_Istanbul, tosca.R12_Shanghai),
-			Eq(Status(), st.Running),
-			Eq(Op(Pc()), vm.TSTORE),
-			IsCode(Pc()),
-		),
-		Effect: FailEffect(),
-	})
+	rules = append(rules, unavailableOp(
+		instruction{op: vm.TSTORE, staticGas: 100, pops: 2},
+		tosca.R07_Istanbul, tosca.R12_Shanghai,
+	)...)
 
 	rules = append(rules, Rule{
 		Name: "tstore_read_only",
@@ -934,17 +914,10 @@ func getAllRules() []Rule {
 		}),
 	})...)
 
-	rules = append(rules, rulesFor(instruction{
-		name:      "_invalid_revision",
-		op:        vm.PUSH0,
-		staticGas: 2,
-		pops:      0,
-		pushes:    1,
-		conditions: []Condition{
-			RevisionBounds(tosca.R07_Istanbul, tosca.R11_Paris),
-		},
-		effect: FailEffect(),
-	})...)
+	rules = append(rules, unavailableOp(
+		instruction{op: vm.PUSH0, staticGas: 2, pushes: 1},
+		tosca.R07_Istanbul, tosca.R11_Paris,
+	)...)
 
 	// --- MCOPY ---
 
@@ -983,18 +956,10 @@ func getAllRules() []Rule {
 		}),
 	})...)
 
-	rules = append(rules, []Rule{
-		{
-			Name: "mcopy_invalid_revision",
-			Condition: And(
-				RevisionBounds(tosca.R07_Istanbul, tosca.R12_Shanghai),
-				Eq(Status(), st.Running),
-				Eq(Op(Pc()), vm.MCOPY),
-				IsCode(Pc()),
-			),
-			Effect: FailEffect(),
-		},
-	}...)
+	rules = append(rules, unavailableOp(
+		instruction{op: vm.MCOPY, staticGas: 3, pops: 3},
+		tosca.R07_Istanbul, tosca.R12_Shanghai,
+	)...)
 
 	// --- Stack PUSH ---
 
@@ -1030,19 +995,28 @@ func getAllRules() []Rule {
 
 	rules = append(rules, dupNOp()...)
 	rules = append(rules, invalidImmediateOp(vm.DUPN, 91, 127)...)
-	rules = append(rules, unavailableOp(vm.DUPN, tosca.R07_Istanbul, tosca.R15_Osaka)...)
+	rules = append(rules, unavailableOp(
+		instruction{op: vm.DUPN, staticGas: 3, pops: 17, pushes: 18},
+		tosca.R07_Istanbul, tosca.R15_Osaka,
+	)...)
 
 	// --- Stack SWAPN ---
 
 	rules = append(rules, swapNOp()...)
 	rules = append(rules, invalidImmediateOp(vm.SWAPN, 91, 127)...)
-	rules = append(rules, unavailableOp(vm.SWAPN, tosca.R07_Istanbul, tosca.R15_Osaka)...)
+	rules = append(rules, unavailableOp(
+		instruction{op: vm.SWAPN, staticGas: 3, pops: 18, pushes: 18},
+		tosca.R07_Istanbul, tosca.R15_Osaka,
+	)...)
 
 	// --- Stack EXCHANGE ---
 
 	rules = append(rules, exchangeOp()...)
 	rules = append(rules, invalidImmediateOp(vm.EXCHANGE, 82, 127)...)
-	rules = append(rules, unavailableOp(vm.EXCHANGE, tosca.R07_Istanbul, tosca.R15_Osaka)...)
+	rules = append(rules, unavailableOp(
+		instruction{op: vm.EXCHANGE, staticGas: 3, pops: 3, pushes: 3},
+		tosca.R07_Istanbul, tosca.R15_Osaka,
+	)...)
 
 	// --- LOG ---
 
@@ -1354,18 +1328,10 @@ func getAllRules() []Rule {
 			s.Stack.Push(s.BlockContext.BaseFee)
 		}),
 	})...)
-	rules = append(rules, []Rule{
-		{
-			Name: "basefee_invalid_revision",
-			Condition: And(
-				RevisionBounds(tosca.R07_Istanbul, tosca.R09_Berlin),
-				Eq(Status(), st.Running),
-				Eq(Op(Pc()), vm.BASEFEE),
-				IsCode(Pc()),
-			),
-			Effect: FailEffect(),
-		},
-	}...)
+	rules = append(rules, unavailableOp(
+		instruction{op: vm.BASEFEE, staticGas: 2, pushes: 1},
+		tosca.R07_Istanbul, tosca.R09_Berlin,
+	)...)
 
 	// --- BLOBHASH ---
 
@@ -1402,18 +1368,10 @@ func getAllRules() []Rule {
 		}),
 	})...)
 
-	rules = append(rules, []Rule{
-		{
-			Name: "blobhash_invalid_revision",
-			Condition: And(
-				RevisionBounds(tosca.R07_Istanbul, tosca.R12_Shanghai),
-				Eq(Status(), st.Running),
-				Eq(Op(Pc()), vm.BLOBHASH),
-				IsCode(Pc()),
-			),
-			Effect: FailEffect(),
-		},
-	}...)
+	rules = append(rules, unavailableOp(
+		instruction{op: vm.BLOBHASH, staticGas: 3, pops: 1, pushes: 1},
+		tosca.R07_Istanbul, tosca.R12_Shanghai,
+	)...)
 
 	// --- BLOBBASEFEE ---
 
@@ -1428,18 +1386,10 @@ func getAllRules() []Rule {
 		}),
 	})...)
 
-	rules = append(rules, []Rule{
-		{
-			Name: "blobbasefee_invalid_revision",
-			Condition: And(
-				RevisionBounds(tosca.R07_Istanbul, tosca.R12_Shanghai),
-				Eq(Status(), st.Running),
-				Eq(Op(Pc()), vm.BLOBBASEFEE),
-				IsCode(Pc()),
-			),
-			Effect: FailEffect(),
-		},
-	}...)
+	rules = append(rules, unavailableOp(
+		instruction{op: vm.BLOBBASEFEE, staticGas: 2, pushes: 1},
+		tosca.R07_Istanbul, tosca.R12_Shanghai,
+	)...)
 
 	// --- SLOTNUM ---
 
@@ -1454,7 +1404,10 @@ func getAllRules() []Rule {
 		}),
 	})...)
 
-	rules = append(rules, unavailableOp(vm.SLOTNUM, tosca.R07_Istanbul, tosca.R15_Osaka)...)
+	rules = append(rules, unavailableOp(
+		instruction{op: vm.SLOTNUM, staticGas: 2, pushes: 1},
+		tosca.R07_Istanbul, tosca.R15_Osaka,
+	)...)
 
 	// --- EXTCODEHASH ---
 
@@ -2243,37 +2196,75 @@ func decodePairImmediate(x byte) (n int, m int) {
 	return r + 1, 29 - q
 }
 
+// boundaryCase is one side of a boundary at which an instruction fails if it is
+// available. Whether a failing instruction fails does not depend on such a
+// boundary, but a rule not constraining it yields no test case beyond it,
+// leaving the combination of both failures uncovered.
+type boundaryCase struct {
+	nameSuffix string
+	condition  Condition
+}
+
+// gasBoundaryCases splits a rule for a failing instruction along the gas
+// boundary of that instruction.
+func gasBoundaryCases(staticGas tosca.Gas) []boundaryCase {
+	return []boundaryCase{
+		{"", Ge(Gas(), staticGas)},
+		{"_and_too_little_gas", Lt(Gas(), staticGas)},
+	}
+}
+
 // invalidImmediateOp fails the instruction for operands in [first, last],
 // regardless of the stack.
 func invalidImmediateOp(op vm.OpCode, first, last byte) []Rule {
-	return []Rule{{
-		Name: fmt.Sprintf("%v_with_invalid_immediate", strings.ToLower(op.String())),
-		Condition: And(
-			RevisionBounds(tosca.R16_Amsterdam, NewestSupportedRevision),
-			Eq(Status(), st.Running),
-			Eq(Op(Pc()), op),
-			IsCode(Pc()),
-			Ge(Immediate(), first),
-			Le(Immediate(), last),
-		),
-		Effect: FailEffect(),
-	}}
+	res := []Rule{}
+	for _, gas := range gasBoundaryCases(3) {
+		res = append(res, Rule{
+			Name: fmt.Sprintf("%v_with_invalid_immediate%v",
+				strings.ToLower(op.String()), gas.nameSuffix),
+			Condition: And(
+				RevisionBounds(tosca.R16_Amsterdam, NewestSupportedRevision),
+				Eq(Status(), st.Running),
+				Eq(Op(Pc()), op),
+				IsCode(Pc()),
+				Ge(Immediate(), first),
+				Le(Immediate(), last),
+				gas.condition,
+			),
+			Effect: FailEffect(),
+		})
+	}
+	return res
 }
 
-// unavailableOp produces the rule for an instruction that is not part of the
+// unavailableOp produces the rules for an instruction that is not part of the
 // instruction set of the given revisions, and thus fails independently of the
-// rest of the state.
-func unavailableOp(op vm.OpCode, first, last tosca.Revision) []Rule {
-	return []Rule{{
-		Name: fmt.Sprintf("%v_invalid_revision", strings.ToLower(op.String())),
-		Condition: And(
-			RevisionBounds(first, last),
-			Eq(Status(), st.Running),
-			Eq(Op(Pc()), op),
-			IsCode(Pc()),
-		),
-		Effect: FailEffect(),
-	}}
+// rest of the state. The price and stack usage of the instruction in the
+// revisions it is available in are only needed to cover the combinations of the
+// unknown instruction with running out of gas and with a full stack.
+func unavailableOp(i instruction, first, last tosca.Revision) []Rule {
+	cases := gasBoundaryCases(i.staticGas)
+	if i.pushes > i.pops {
+		cases = append(cases, boundaryCase{
+			"_and_not_enough_space", Ge(StackSize(), st.MaxStackSize),
+		})
+	}
+	res := []Rule{}
+	for _, c := range cases {
+		res = append(res, Rule{
+			Name: fmt.Sprintf("%v_invalid_revision%v",
+				strings.ToLower(i.op.String()), c.nameSuffix),
+			Condition: And(
+				RevisionBounds(first, last),
+				Eq(Status(), st.Running),
+				Eq(Op(Pc()), i.op),
+				IsCode(Pc()),
+				c.condition,
+			),
+			Effect: FailEffect(),
+		})
+	}
+	return res
 }
 
 func extCodeCopyEffect(s *st.State, markWarm bool) {
