@@ -53,6 +53,7 @@ type StateGenerator struct {
 	variableBindings       []variableBinding
 	selfAddressConstraints []tosca.Address
 	selfAddressBindings    []Variable
+	nonSelfAddressBindings []Variable
 
 	// Generators
 	codeGen               *CodeGenerator
@@ -149,6 +150,14 @@ func (g *StateGenerator) BindPc(pc Variable) {
 func (g *StateGenerator) BindToSelfAddress(address Variable) {
 	if !slices.Contains(g.selfAddressBindings, address) {
 		g.selfAddressBindings = append(g.selfAddressBindings, address)
+	}
+}
+
+// BindToNonSelfAddress constrains the given variable to be mapped to an
+// address other than the one of the account that is executing the code.
+func (g *StateGenerator) BindToNonSelfAddress(address Variable) {
+	if !slices.Contains(g.nonSelfAddressBindings, address) {
+		g.nonSelfAddressBindings = append(g.nonSelfAddressBindings, address)
 	}
 }
 
@@ -488,6 +497,19 @@ func (g *StateGenerator) generateWith(rnd *rand.Rand, assignment Assignment) (*s
 	for _, v := range g.selfAddressBindings {
 		assignment[v] = NewU256FromBytes(accountAddress[:]...)
 	}
+	for _, v := range g.nonSelfAddressBindings {
+		if value, found := assignment[v]; found {
+			if NewAddress(value) == accountAddress {
+				return nil, fmt.Errorf("%w, variable %v bound to the self address", ErrUnsatisfiable, v)
+			}
+			continue
+		}
+		address := RandomAddress(rnd)
+		for address == accountAddress {
+			address = RandomAddress(rnd)
+		}
+		assignment[v] = AddressToU256(address)
+	}
 
 	// --- Call Context ---
 
@@ -639,6 +661,7 @@ func (g *StateGenerator) Clone() *StateGenerator {
 		variableBindings:       slices.Clone(g.variableBindings),
 		selfAddressConstraints: slices.Clone(g.selfAddressConstraints),
 		selfAddressBindings:    slices.Clone(g.selfAddressBindings),
+		nonSelfAddressBindings: slices.Clone(g.nonSelfAddressBindings),
 		codeGen:                g.codeGen.Clone(),
 		stackGen:               g.stackGen.Clone(),
 		memoryGen:              g.memoryGen.Clone(),
@@ -666,6 +689,7 @@ func (g *StateGenerator) Restore(other *StateGenerator) {
 		g.variableBindings = slices.Clone(other.variableBindings)
 		g.selfAddressConstraints = slices.Clone(other.selfAddressConstraints)
 		g.selfAddressBindings = slices.Clone(other.selfAddressBindings)
+		g.nonSelfAddressBindings = slices.Clone(other.nonSelfAddressBindings)
 		g.codeGen.Restore(other.codeGen)
 		g.stackGen.Restore(other.stackGen)
 		g.memoryGen.Restore(other.memoryGen)
@@ -710,6 +734,11 @@ func (g *StateGenerator) String() string {
 	slices.Sort(g.selfAddressBindings)
 	for _, v := range g.selfAddressBindings {
 		parts = append(parts, fmt.Sprintf("selfAddress=%v", v))
+	}
+
+	slices.Sort(g.nonSelfAddressBindings)
+	for _, v := range g.nonSelfAddressBindings {
+		parts = append(parts, fmt.Sprintf("selfAddress!=%v", v))
 	}
 
 	sort.Slice(g.selfAddressConstraints, func(i, j int) bool {

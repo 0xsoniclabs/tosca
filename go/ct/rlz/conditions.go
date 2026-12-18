@@ -941,6 +941,88 @@ func restrictAccountWarmCold(bindKey BindableExpression[U256]) func(generator *g
 }
 
 ////////////////////////////////////////////////////////////
+// Is Self Address
+
+type isSelfAddress struct {
+	address BindableExpression[U256]
+}
+
+func IsSelfAddress(address BindableExpression[U256]) Condition {
+	return &isSelfAddress{address}
+}
+
+func (c *isSelfAddress) Check(s *st.State) (bool, error) {
+	address, err := c.address.Eval(s)
+	if err != nil {
+		return false, err
+	}
+	return NewAddress(address) == s.CallContext.AccountAddress, nil
+}
+
+func (c *isSelfAddress) Restrict(generator *gen.StateGenerator) {
+	address := c.address.GetVariable()
+	c.address.BindTo(generator)
+	generator.BindToSelfAddress(address)
+}
+
+func (c *isSelfAddress) GetTestValues() []TestValue {
+	property := Property(c.String())
+	restrict := func(generator *gen.StateGenerator, isSelf bool) {
+		if isSelf {
+			IsSelfAddress(c.address).Restrict(generator)
+		} else {
+			IsNotSelfAddress(c.address).Restrict(generator)
+		}
+	}
+	return []TestValue{
+		NewTestValue(property, boolDomain{}, true, restrict),
+		NewTestValue(property, boolDomain{}, false, restrict),
+	}
+}
+
+func (c *isSelfAddress) String() string {
+	return fmt.Sprintf("self_address(%v)", c.address)
+}
+
+func (c *isSelfAddress) ToSmt() string {
+	return smtPredicate("=", ToAddress(c.address).ToSmt(), SelfAddress().ToSmt())
+}
+
+////////////////////////////////////////////////////////////
+// Is Not Self Address
+
+type isNotSelfAddress struct {
+	address BindableExpression[U256]
+}
+
+func IsNotSelfAddress(address BindableExpression[U256]) Condition {
+	return &isNotSelfAddress{address}
+}
+
+func (c *isNotSelfAddress) Check(s *st.State) (bool, error) {
+	res, err := IsSelfAddress(c.address).Check(s)
+	return !res, err
+}
+
+func (c *isNotSelfAddress) Restrict(generator *gen.StateGenerator) {
+	address := c.address.GetVariable()
+	c.address.BindTo(generator)
+	generator.BindToNonSelfAddress(address)
+}
+
+func (c *isNotSelfAddress) GetTestValues() []TestValue {
+	return IsSelfAddress(c.address).GetTestValues()
+}
+
+func (c *isNotSelfAddress) String() string {
+	return fmt.Sprintf("!self_address(%v)", c.address)
+}
+
+func (c *isNotSelfAddress) ToSmt() string {
+	return smtNegatedPredicate("=", ToAddress(c.address).ToSmt(), SelfAddress().ToSmt())
+}
+
+////////////////////////////////////////////////////////////
 // Is new contract
 
 type isNewContract struct {

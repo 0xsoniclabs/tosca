@@ -44,6 +44,8 @@ var conditionEncodings = map[string]Condition{
 	"(and (< 0 stackSize) (transientStorageIsZero (param 0)))":                        BindTransientStorageToZero(Param(0)),
 	"(and (< 0 stackSize) (not (accountEmpty (param 0))))":                            AccountIsNotEmpty(Param(0)),
 	"(and (< 1 stackSize) (accountWarm (param 1)))":                                   IsAddressWarm(Param(1)),
+	"(and (< 0 stackSize) (= (toAddress (param 0)) selfAddress))":                     IsSelfAddress(Param(0)),
+	"(and (< 0 stackSize) (not (= (toAddress (param 0)) selfAddress)))":               IsNotSelfAddress(Param(0)),
 	"(not isNewContract)": IsNotNewContract(),
 	"hasSelfDestructed":   HasSelfDestructed(),
 	"(and (< 0 stackSize) (inRange256FromCurrentBlock (param 0)))":  InRange256FromCurrentBlock(Param(0)),
