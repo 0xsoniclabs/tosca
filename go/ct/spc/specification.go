@@ -1721,7 +1721,11 @@ func getAllRules() []Rule {
 
 	for revision := tosca.R07_Istanbul; revision <= NewestSupportedRevision; revision++ {
 		for _, originatorHasFunds := range []bool{true, false} {
-			for _, beneficiaryAccountEmpty := range []bool{true, false} {
+			for _, beneficiary := range []selfDestructBeneficiary{
+				beneficiaryIsOriginator,
+				beneficiaryIsEmptyAccount,
+				beneficiaryIsNonEmptyAccount,
+			} {
 				for _, beneficiaryAccountIsWarm := range []bool{true, false} {
 					for _, hasSelfDestructed := range []bool{true, false} {
 						for _, isNewContract := range []bool{true, false} {
@@ -1729,7 +1733,7 @@ func getAllRules() []Rule {
 								revision,
 								originatorHasFunds,
 								hasSelfDestructed,
-								beneficiaryAccountEmpty,
+								beneficiary,
 								beneficiaryAccountIsWarm,
 								isNewContract,
 							)...)
@@ -2467,11 +2471,19 @@ func logOp(n int) []Rule {
 	return rules
 }
 
+type selfDestructBeneficiary int
+
+const (
+	beneficiaryIsOriginator selfDestructBeneficiary = iota
+	beneficiaryIsEmptyAccount
+	beneficiaryIsNonEmptyAccount
+)
+
 func makeSelfDestructRules(
 	revision tosca.Revision,
 	originatorHasFunds bool,
 	originatorHasSelfDestructedBefore bool,
-	beneficiaryAccountIsEmpty bool,
+	beneficiary selfDestructBeneficiary,
 	beneficiaryAccountIsWarm bool,
 	isNewContract bool,
 ) []Rule {
@@ -2487,12 +2499,18 @@ func makeSelfDestructRules(
 		name += "_originator_has_no_funds"
 	}
 
-	var beneficiaryIsEmpty Condition
-	if beneficiaryAccountIsEmpty {
-		beneficiaryIsEmpty = AccountIsEmpty(Param(0))
+	// The originator is not split by emptiness: with funds it is never empty,
+	// without funds its emptiness has no effect.
+	var beneficiaryCondition Condition
+	switch beneficiary {
+	case beneficiaryIsOriginator:
+		beneficiaryCondition = IsSelfAddress(Param(0))
+		name += "_beneficiary_is_originator"
+	case beneficiaryIsEmptyAccount:
+		beneficiaryCondition = And(IsNotSelfAddress(Param(0)), AccountIsEmpty(Param(0)))
 		name += "_beneficiary_is_empty"
-	} else {
-		beneficiaryIsEmpty = AccountIsNotEmpty(Param(0))
+	case beneficiaryIsNonEmptyAccount:
+		beneficiaryCondition = And(IsNotSelfAddress(Param(0)), AccountIsNotEmpty(Param(0)))
 		name += "_beneficiary_is_not_empty"
 	}
 
@@ -2528,13 +2546,13 @@ func makeSelfDestructRules(
 		IsRevision(revision),
 		originatorHasFundsCondition,
 		hasSelfDestructedCondition,
-		beneficiaryIsEmpty,
+		beneficiaryCondition,
 		beneficiaryWarm,
 		isNewContractCondition,
 	}
 
 	stateCost := tosca.Gas(0)
-	if originatorHasFunds && beneficiaryAccountIsEmpty {
+	if originatorHasFunds && beneficiary == beneficiaryIsEmptyAccount {
 		stateCost = gasCostsOf(revision).accountCreationState
 	}
 
@@ -2552,6 +2570,11 @@ func makeSelfDestructRules(
 	}
 	return rules
 }
+
+// ethTransferLogEvent is the topic of the log EIP-7708 has value transfers emit,
+// which reuses the signature of ERC-20's Transfer event. geth defines it as
+// params.EthTransferLogEvent and builds the log in types.EthTransferLog.
+var ethTransferLogEvent = NewU256FromBytes(keccak256([]byte("Transfer(address,address,uint256)"))...)
 
 func selfDestructEffect(s *st.State) {
 	// Behavior pre cancun: the current account is registered to be destroyed, and will be at the end of the current
@@ -2611,6 +2634,17 @@ func selfDestructEffect(s *st.State) {
 				originatorAccount,
 				beneficiaryAccount,
 			),
+		)
+	}
+
+	// A self-destruct to self moves no balance, so it logs no transfer.
+	if s.Revision >= tosca.R16_Amsterdam && !originatorBalance.IsZero() && beneficiaryAccount != originatorAccount {
+		amount := originatorBalance.Bytes32be()
+		s.Logs.AddLog(
+			amount[:],
+			ethTransferLogEvent,
+			NewU256FromBytes(originatorAccount[:]...),
+			NewU256FromBytes(beneficiaryAccount[:]...),
 		)
 	}
 

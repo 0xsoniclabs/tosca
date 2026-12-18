@@ -254,6 +254,52 @@ func TestCondition_CheckForNoneEmptyAccount(t *testing.T) {
 	}
 }
 
+func TestCondition_CheckForSelfAddress(t *testing.T) {
+	self := tosca.Address{19: 42}
+	tests := map[string]struct {
+		param  U256
+		isSelf bool
+	}{
+		"self":                {param: NewU256(42), isSelf: true},
+		"self with high bits": {param: NewU256(1).Shl(NewU256(160)).Add(NewU256(42)), isSelf: true},
+		"other":               {param: NewU256(43), isSelf: false},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			state := st.NewState(st.NewCode([]byte{}))
+			state.CallContext.AccountAddress = self
+			state.Stack = st.NewStack(test.param)
+
+			isSelf, err := IsSelfAddress(Param(0)).Check(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if isSelf != test.isSelf {
+				t.Errorf("unexpected self check, wanted %v, got %v", test.isSelf, isSelf)
+			}
+
+			isNotSelf, err := IsNotSelfAddress(Param(0)).Check(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if isNotSelf == test.isSelf {
+				t.Errorf("unexpected non-self check, wanted %v, got %v", !test.isSelf, isNotSelf)
+			}
+		})
+	}
+}
+
+func TestCondition_ConflictingSelfAddressConditionsAreUnsatisfiable(t *testing.T) {
+	generator := gen.NewStateGenerator()
+	IsSelfAddress(Param(0)).Restrict(generator)
+	IsNotSelfAddress(Param(0)).Restrict(generator)
+	_, err := generator.Generate(rand.New(0))
+	if !errors.Is(err, gen.ErrUnsatisfiable) {
+		t.Errorf("expected unsatisfiable condition, got %v", err)
+	}
+}
+
 func TestCondition_CheckWarmCold(t *testing.T) {
 	state := st.NewState(st.NewCode([]byte{}))
 	state.Pc = 42
@@ -654,6 +700,8 @@ func TestCondition_GetTestValues(t *testing.T) {
 		{BindTransientStorageToZero(Param(0)), []any{true, false}},
 		{IsAddressWarm(Param(0)), []any{true}},
 		{IsAddressCold(Param(0)), []any{false}},
+		{IsSelfAddress(Param(0)), []any{true, false}},
+		{IsNotSelfAddress(Param(0)), []any{true, false}},
 		{HasSelfDestructed(), []any{true, false}},
 		{HasNotSelfDestructed(), []any{true, false}},
 		{Or(IsCode(Param(0)), HasSelfDestructed()), []any{true, false, true, false}},
@@ -682,6 +730,8 @@ func TestCondition_RestricAndCheck(t *testing.T) {
 		HasNoBlobHash(Param(0)),
 		IsAddressWarm(Param(0)),
 		IsAddressCold(Param(0)),
+		IsSelfAddress(Param(0)),
+		IsNotSelfAddress(Param(0)),
 		Ne(Gas(), 1),
 		Lt(Gas(), 2),
 		Le(Gas(), 2),
@@ -746,6 +796,8 @@ func TestCondition_CheckFail(t *testing.T) {
 		{InRange256FromCurrentBlock(Param(1)), func(s st.State) { s.Stack.Resize(0) }},
 		{OutOfRange256FromCurrentBlock(Param(1)), func(s st.State) { s.Stack.Resize(0) }},
 		{IsAddressCold(Param(1)), func(s st.State) { s.Stack.Resize(0) }},
+		{IsSelfAddress(Param(1)), func(s st.State) { s.Stack.Resize(0) }},
+		{IsNotSelfAddress(Param(1)), func(s st.State) { s.Stack.Resize(0) }},
 		{HasNoBlobHash(Param(1)), func(s st.State) { s.Stack.Resize(0) }},
 	}
 

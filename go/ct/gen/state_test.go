@@ -536,6 +536,53 @@ func TestStateGenerator_SelfAddressConstraintsAndVariablesCanBeCombined(t *testi
 	}
 }
 
+func TestStateGenerator_NonSelfAddressCanBeBoundToVariable(t *testing.T) {
+	varX := Variable("X")
+
+	generator := NewStateGenerator()
+	generator.BindToNonSelfAddress(varX)
+	assignment := Assignment{}
+	state, err := generator.generateWith(rand.New(0), assignment)
+	if err != nil {
+		t.Fatalf("unexpected error during build: %v", err)
+	}
+	value, found := assignment[varX]
+	if !found {
+		t.Fatalf("variable %s not bound", varX)
+	}
+	if NewAddress(value) == state.CallContext.AccountAddress {
+		t.Errorf("variable %s bound to the self address %v", varX, state.CallContext.AccountAddress)
+	}
+}
+
+func TestStateGenerator_NonSelfAddressConflictsAreDetected(t *testing.T) {
+	addr := tosca.Address{1, 2, 3}
+	varX := Variable("X")
+
+	tests := map[string]func(*StateGenerator, Assignment){
+		"self binding": func(generator *StateGenerator, _ Assignment) {
+			generator.BindToSelfAddress(varX)
+		},
+		"pre-bound self address": func(generator *StateGenerator, assignment Assignment) {
+			generator.SetSelfAddress(addr)
+			assignment[varX] = AddressToU256(addr)
+		},
+	}
+
+	for name, setup := range tests {
+		t.Run(name, func(t *testing.T) {
+			generator := NewStateGenerator()
+			generator.BindToNonSelfAddress(varX)
+			assignment := Assignment{}
+			setup(generator, assignment)
+			_, err := generator.generateWith(rand.New(0), assignment)
+			if !errors.Is(err, ErrUnsatisfiable) {
+				t.Errorf("unsatisfiable constraint not detected, got %v", err)
+			}
+		})
+	}
+}
+
 ////////////////////////////////////////////////////////////
 // Clone / Restore
 
@@ -548,6 +595,7 @@ func TestStateGenerator_CloneCopiesBuilderState(t *testing.T) {
 	original.SetGasRefund(6)
 	original.BindValue(Variable("x"), NewU256(12))
 	original.BindToSelfAddress(Variable("Y"))
+	original.BindToNonSelfAddress(Variable("Z"))
 	original.SetSelfAddress(tosca.Address{1})
 
 	clone := original.Clone()
@@ -572,6 +620,7 @@ func TestStateGenerator_ClonesAreIndependent(t *testing.T) {
 	clone1.AddStackSizeUpperBound(200)
 	clone1.BindValue(Variable("x"), NewU256(12))
 	clone1.BindToSelfAddress(Variable("Y"))
+	clone1.BindToNonSelfAddress(Variable("V"))
 	clone1.SetSelfAddress(tosca.Address{1})
 	clone1.MustBeSelfDestructed()
 
@@ -608,6 +657,7 @@ func TestStateGenerator_ClonesAreIndependent(t *testing.T) {
 		"status=reverted",
 		"pc=4",
 		"selfAddress=$Y",
+		"selfAddress!=$V",
 		"selfAddress=0x0100000000000000000000000000000000000000",
 		"gas=5",
 		"gasRefund=6",
@@ -668,6 +718,7 @@ func TestStateGenerator_CloneCanBeUsedToResetBuilder(t *testing.T) {
 		"revision":          {modify: func(gen *StateGenerator) { gen.SetRevision(tosca.R10_London) }},
 		"selfDestruct":      {modify: func(gen *StateGenerator) { gen.MustBeSelfDestructed() }},
 		"selfAddress-var":   {modify: func(gen *StateGenerator) { gen.BindToSelfAddress(Variable("Y")) }},
+		"nonSelfAddress":    {modify: func(gen *StateGenerator) { gen.BindToNonSelfAddress(Variable("Y")) }},
 		"selfAddress-const": {modify: func(gen *StateGenerator) { gen.SetSelfAddress(tosca.Address{1}) }},
 		// the following fields can not be tested as they do not have any internal state to be compared
 		// "memory": {setup: func(gen *StateGenerator) { gen.memoryGen = nil }},
