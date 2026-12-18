@@ -291,6 +291,7 @@ func TestRunContextAdapter_SelfDestructReportsWhetherTheAccountHasAlreadyBeenSel
 			blockContext := geth.BlockContext{
 				BlockNumber: big.NewInt(43),
 				Time:        test.blockTime,
+				Random:      &common.Hash{},
 			}
 			chainConfig := &params.ChainConfig{
 				CancunTime:  &cancunTime,
@@ -315,6 +316,51 @@ func TestRunContextAdapter_SelfDestructReportsWhetherTheAccountHasAlreadyBeenSel
 			if got == test.selfdestructed {
 				t.Errorf("Selfdestruct should only return true if it has not been called before")
 			}
+		})
+	}
+}
+
+func TestRunContextAdapter_SelfdestructToSelfBurnsTheBalanceOnlyBeforeAmsterdam(t *testing.T) {
+	amsterdamTime := uint64(42)
+	tests := map[string]struct {
+		blockTime uint64
+		random    *common.Hash
+		burned    bool
+	}{
+		"preAmsterdam": {blockTime: amsterdamTime - 1, random: &common.Hash{}, burned: true},
+		"amsterdam":    {blockTime: amsterdamTime, random: &common.Hash{}, burned: false},
+		"preMerge":     {blockTime: amsterdamTime, burned: true},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			stateDb := NewMockStateDb(ctrl)
+
+			address := common.Address{0x42}
+			cancunTime := uint64(0)
+			evm := geth.NewEVM(
+				geth.BlockContext{BlockNumber: big.NewInt(43), Time: test.blockTime, Random: test.random},
+				stateDb,
+				&params.ChainConfig{
+					ChainID:       big.NewInt(42),
+					LondonBlock:   big.NewInt(42),
+					CancunTime:    &cancunTime,
+					AmsterdamTime: &amsterdamTime,
+				},
+				geth.Config{},
+			)
+			adapter := &runContextAdapter{evm: evm, caller: address}
+
+			stateDb.EXPECT().HasSelfDestructed(address)
+			stateDb.EXPECT().GetBalance(address).Return(uint256.NewInt(24))
+			stateDb.EXPECT().IsNewContract(address).Return(true)
+			if test.burned {
+				stateDb.EXPECT().SubBalance(address, uint256.NewInt(24), tracing.BalanceDecreaseSelfdestruct)
+			}
+			stateDb.EXPECT().SelfDestruct(address)
+
+			adapter.SelfDestruct(tosca.Address(address), tosca.Address(address))
 		})
 	}
 }
@@ -359,6 +405,7 @@ func TestRunContextAdapter_SelfdestructDependsOnIsNewContract(t *testing.T) {
 			blockContext := geth.BlockContext{
 				BlockNumber: big.NewInt(43),
 				Time:        test.blockTime,
+				Random:      &common.Hash{},
 			}
 			chainConfig := &params.ChainConfig{
 				CancunTime:  &cancunTime,
@@ -446,6 +493,7 @@ func TestRunContextAdapter_SelfdestructBalanceUpdateAllCombinations(t *testing.T
 					blockContext := geth.BlockContext{
 						BlockNumber: big.NewInt(43),
 						Time:        42,
+						Random:      &common.Hash{},
 					}
 					chainConfig := &params.ChainConfig{
 						CancunTime: func() *uint64 {

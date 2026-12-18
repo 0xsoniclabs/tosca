@@ -22,6 +22,8 @@ import (
 	"github.com/0xsoniclabs/tosca/go/ct/utils"
 	"github.com/0xsoniclabs/tosca/go/tosca"
 	"github.com/0xsoniclabs/tosca/go/tosca/vm"
+	geth_common "github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 	"pgregory.net/rand"
 )
@@ -117,11 +119,9 @@ func runStoringInterpreter(t *testing.T, gas, reservoir tosca.Gas) (tosca.Result
 	parameters.Gas = gas
 	parameters.StateGas = reservoir
 
-	return run(parameters)
+	return (&gethVm{}).Run(parameters)
 }
 
-// StepN rejects Amsterdam, but geth hands the reservoir to nested calls and
-// takes it back in every revision, so Osaka states with a reservoir cover it.
 func TestCtAdapter_NestedCallsHandleTheReservoirAsSpecified(t *testing.T) {
 	ops := []vm.OpCode{vm.CALL, vm.CALLCODE, vm.DELEGATECALL, vm.STATICCALL, vm.CREATE, vm.CREATE2}
 	results := map[string]st.FutureCall{
@@ -133,7 +133,7 @@ func TestCtAdapter_NestedCallsHandleTheReservoirAsSpecified(t *testing.T) {
 
 	for _, op := range ops {
 		condition := rlz.And(
-			rlz.IsRevision(tosca.R15_Osaka),
+			rlz.IsRevision(tosca.R16_Amsterdam),
 			rlz.Eq(rlz.Status(), st.Running),
 			rlz.Eq(rlz.Op(rlz.Pc()), op),
 			rlz.Eq(rlz.ReadOnly(), false),
@@ -160,6 +160,15 @@ func TestCtAdapter_NestedCallsHandleTheReservoirAsSpecified(t *testing.T) {
 					state.StateGas = stateGas
 					state.StateGasCharged = 500
 					state.CallJournal.Future = []st.FutureCall{result}
+					if op == vm.CREATE || op == vm.CREATE2 {
+						// An existing destination is not charged for its account creation.
+						sender := geth_common.Address(state.CallContext.AccountAddress)
+						destination := crypto.CreateAddress(sender, 0)
+						if op == vm.CREATE2 {
+							destination = crypto.CreateAddress2(sender, [32]byte{}, crypto.Keccak256(nil))
+						}
+						state.Accounts.SetBalance(tosca.Address(destination), common.NewU256(1))
+					}
 
 					rules := spc.Spec.GetRulesFor(state)
 					if len(rules) == 0 {
@@ -207,7 +216,7 @@ func TestGeth_RevertRefundsStateGasAndTheGasBorrowedForIt(t *testing.T) {
 	parameters.Gas = gas
 	parameters.StateGas = sstoreStateCost / 2
 
-	result, err := run(parameters)
+	result, err := (&gethVm{}).Run(parameters)
 	if err != nil {
 		t.Fatalf("failed to run: %v", err)
 	}
