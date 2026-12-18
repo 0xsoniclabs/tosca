@@ -121,14 +121,16 @@ func (SizeParameter) Samples() []U256 {
 }
 
 // InitCodeSizeParameter is a parameter for the code size of CREATE and
-// CREATE2, which is limited by the max init code size introduced with
-// Shanghai.
+// CREATE2, sampled around every revision's limit on the init code size.
 type InitCodeSizeParameter struct{}
 
 var initCodeSizeParameterSamples = append(sizeParameterSamples,
 	NewU256(2*24576-1),
 	NewU256(2*24576),
 	NewU256(2*24576+1),
+	NewU256(2*65536-1),
+	NewU256(2*65536),
+	NewU256(2*65536+1),
 )
 
 func (InitCodeSizeParameter) Samples() []U256 {
