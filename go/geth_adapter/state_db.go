@@ -28,7 +28,7 @@ type StateDB struct {
 	createdContract *common.Address
 	refund          uint64
 	snapshots       []snapshot
-	beneficiary     common.Address
+	beneficiary     *common.Address
 }
 
 // snapshot combines the snapshot ID of the underlying transaction context with
@@ -84,6 +84,9 @@ func (s *StateDB) CreateContract(address common.Address) {
 }
 
 func (s *StateDB) IsNewContract(address common.Address) bool {
+	// geth asks this first in every SELFDESTRUCT that may credit a beneficiary
+	// without calling SelfDestruct, so a credit recorded before is stale.
+	s.beneficiary = nil
 	return s.context.IsNewContract(tosca.Address(address))
 }
 
@@ -94,16 +97,16 @@ func (s *StateDB) SubBalance(address common.Address, value *uint256.Int, tracing
 	return *balance.ToUint256()
 }
 
-func (s *StateDB) AddBalance(address common.Address, value *uint256.Int, tracing tracing.BalanceChangeReason) uint256.Int {
+func (s *StateDB) AddBalance(address common.Address, value *uint256.Int, reason tracing.BalanceChangeReason) uint256.Int {
 	toscaAddress := tosca.Address(address)
 	balance := s.context.GetBalance(toscaAddress)
 	s.context.SetBalance(toscaAddress, tosca.Add(balance, tosca.ValueFromUint256(value)))
 
-	// In the case of a seldestruct the balance is transferred to the beneficiary,
-	// we save this address for the context-selfdestruct call.
-	// this only works if the balance transfer is performed before the selfdestruct call,
-	// as it is the performed in geth and the geth adapter.
-	s.beneficiary = address
+	// geth's SelfDestruct does not name the beneficiary, but geth credits it
+	// before calling SelfDestruct.
+	if reason == tracing.BalanceIncreaseSelfdestruct {
+		s.beneficiary = &address
+	}
 	return *balance.ToUint256()
 }
 
@@ -168,7 +171,13 @@ func (s *StateDB) SetTransientState(address common.Address, key, value common.Ha
 }
 
 func (s *StateDB) SelfDestruct(address common.Address) {
-	s.context.SelfDestruct(tosca.Address(address), tosca.Address(s.beneficiary))
+	// geth credits no beneficiary when an account self-destructs to itself.
+	beneficiary := address
+	if s.beneficiary != nil {
+		beneficiary = *s.beneficiary
+		s.beneficiary = nil
+	}
+	s.context.SelfDestruct(tosca.Address(address), tosca.Address(beneficiary))
 }
 
 // HasSelfDestructed should only be used by geth_adapter

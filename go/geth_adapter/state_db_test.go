@@ -15,8 +15,10 @@ import (
 
 	"github.com/0xsoniclabs/tosca/go/tosca"
 	common "github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/params"
+	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -74,6 +76,106 @@ func TestStateDB_RevertToSnapshot_InvalidSnapshot_IsIgnored(t *testing.T) {
 			db.RevertToSnapshot(snapshot)
 		})
 	}
+}
+
+func TestStateDB_SelfDestructPassesOnTheCreditedBeneficiary(t *testing.T) {
+	self := common.Address{0x1}
+	other := common.Address{0x2}
+
+	tests := map[string]struct {
+		credit      func(db *StateDB)
+		beneficiary common.Address
+	}{
+		"other account": {
+			credit: func(db *StateDB) {
+				db.AddBalance(other, uint256.NewInt(1), tracing.BalanceIncreaseSelfdestruct)
+			},
+			beneficiary: other,
+		},
+		"zero address": {
+			credit: func(db *StateDB) {
+				db.AddBalance(common.Address{}, uint256.NewInt(1), tracing.BalanceIncreaseSelfdestruct)
+			},
+			beneficiary: common.Address{},
+		},
+		"self": {
+			credit:      func(db *StateDB) {},
+			beneficiary: self,
+		},
+		"other account credited by a transfer": {
+			credit: func(db *StateDB) {
+				db.AddBalance(other, uint256.NewInt(1), tracing.BalanceChangeTransfer)
+			},
+			beneficiary: self,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			context := tosca.NewMockTransactionContext(ctrl)
+			context.EXPECT().GetBalance(gomock.Any()).AnyTimes()
+			context.EXPECT().SetBalance(gomock.Any(), gomock.Any()).AnyTimes()
+			context.EXPECT().SelfDestruct(tosca.Address(self), tosca.Address(test.beneficiary))
+
+			db := NewStateDB(context)
+			test.credit(db)
+			db.SelfDestruct(self)
+		})
+	}
+}
+
+func TestStateDB_SelfDestructConsumesTheCreditedBeneficiary(t *testing.T) {
+	first := common.Address{0x1}
+	second := common.Address{0x2}
+	beneficiary := common.Address{0x3}
+
+	ctrl := gomock.NewController(t)
+	context := tosca.NewMockTransactionContext(ctrl)
+	context.EXPECT().GetBalance(gomock.Any()).AnyTimes()
+	context.EXPECT().SetBalance(gomock.Any(), gomock.Any()).AnyTimes()
+	gomock.InOrder(
+		context.EXPECT().SelfDestruct(tosca.Address(first), tosca.Address(beneficiary)),
+		context.EXPECT().SelfDestruct(tosca.Address(second), tosca.Address(second)),
+	)
+
+	db := NewStateDB(context)
+	db.AddBalance(beneficiary, uint256.NewInt(1), tracing.BalanceIncreaseSelfdestruct)
+	db.SelfDestruct(first)
+	db.SelfDestruct(second)
+}
+
+func TestStateDB_SelfDestructIgnoresTheCreditOfAnExistingContractsSelfDestruct(t *testing.T) {
+	existing := common.Address{0x1}
+	firstNew := common.Address{0x2}
+	secondNew := common.Address{0x3}
+	beneficiary := common.Address{0x4}
+	balance := uint256.NewInt(1)
+
+	ctrl := gomock.NewController(t)
+	context := tosca.NewMockTransactionContext(ctrl)
+	context.EXPECT().GetBalance(gomock.Any()).AnyTimes()
+	context.EXPECT().SetBalance(gomock.Any(), gomock.Any()).AnyTimes()
+	context.EXPECT().IsNewContract(gomock.Any()).AnyTimes()
+	gomock.InOrder(
+		context.EXPECT().SelfDestruct(tosca.Address(firstNew), tosca.Address(firstNew)),
+		context.EXPECT().SelfDestruct(tosca.Address(secondNew), tosca.Address(beneficiary)),
+	)
+
+	db := NewStateDB(context)
+
+	db.IsNewContract(existing)
+	db.SubBalance(existing, balance, tracing.BalanceDecreaseSelfdestruct)
+	db.AddBalance(beneficiary, balance, tracing.BalanceIncreaseSelfdestruct)
+
+	db.IsNewContract(firstNew)
+	db.SubBalance(firstNew, balance, tracing.BalanceDecreaseSelfdestruct)
+	db.SelfDestruct(firstNew)
+
+	db.IsNewContract(secondNew)
+	db.AddBalance(beneficiary, balance, tracing.BalanceIncreaseSelfdestruct)
+	db.SubBalance(secondNew, balance, tracing.BalanceDecreaseSelfdestruct)
+	db.SelfDestruct(secondNew)
 }
 
 func TestStateDB_GetStateAndCommittedStateReturnsOriginalAndCurrentState(t *testing.T) {
