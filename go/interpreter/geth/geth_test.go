@@ -15,7 +15,9 @@ import (
 	"testing"
 
 	"github.com/0xsoniclabs/tosca/go/tosca"
+	"github.com/0xsoniclabs/tosca/go/tosca/vm"
 	"github.com/ethereum/go-ethereum/params"
+	"go.uber.org/mock/gomock"
 )
 
 func TestGethInterpreter_MakeChainConfigSetsTheCorrectRevision(t *testing.T) {
@@ -74,4 +76,61 @@ func TestGethInterpreter_MakeChainConfigSetsTheCorrectRevision(t *testing.T) {
 		})
 	}
 
+}
+
+func TestGethInterpreter_NestedValueTransfersEmitTheTransferLogFromAmsterdam(t *testing.T) {
+	code := []byte{
+		byte(vm.PUSH1), 0, // < return size
+		byte(vm.PUSH1), 0, // < return offset
+		byte(vm.PUSH1), 0, // < input size
+		byte(vm.PUSH1), 0, // < input offset
+		byte(vm.PUSH1), 1, // < value
+		byte(vm.PUSH1), 0x42, // < recipient
+		byte(vm.PUSH2), 0xff, 0xff, // < gas
+		byte(vm.CALL),
+	}
+	sender := tosca.Address{19: 0x01}
+	recipient := tosca.Address{19: 0x42}
+	value := tosca.NewValue(1)
+	transferLog := tosca.Log{
+		Address: tosca.Address(params.SystemAddress),
+		Topics: []tosca.Hash{
+			tosca.Hash(params.EthTransferLogEvent),
+			{31: 0x01},
+			{31: 0x42},
+		},
+		Data: value[:],
+	}
+
+	for _, revision := range []tosca.Revision{tosca.R15_Osaka, tosca.R16_Amsterdam} {
+		t.Run(revision.String(), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			context := tosca.NewMockRunContext(ctrl)
+			context.EXPECT().GetBalance(gomock.Any()).Return(value).AnyTimes()
+			context.EXPECT().SetBalance(sender, tosca.NewValue(0))
+			context.EXPECT().SetBalance(recipient, tosca.NewValue(2))
+			context.EXPECT().AccountExists(recipient).Return(true).AnyTimes()
+			context.EXPECT().IsAddressInAccessList(gomock.Any()).AnyTimes()
+			context.EXPECT().AccessAccount(gomock.Any()).AnyTimes()
+			context.EXPECT().GetCode(gomock.Any()).AnyTimes()
+			context.EXPECT().CreateSnapshot().AnyTimes()
+			if revision >= tosca.R16_Amsterdam {
+				context.EXPECT().EmitLog(transferLog)
+			}
+
+			result, err := (&gethVm{}).Run(tosca.Parameters{
+				Revision:  revision,
+				Context:   context,
+				Recipient: sender,
+				Gas:       100_000,
+				Code:      code,
+			})
+			if err != nil {
+				t.Fatalf("failed to run: %v", err)
+			}
+			if !result.Success {
+				t.Fatal("execution was not successful")
+			}
+		})
+	}
 }

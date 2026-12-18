@@ -506,7 +506,7 @@ func (a *runContextAdapter) SelfDestruct(addr tosca.Address, beneficiary tosca.A
 	// HasSelfDestructed only returns true if it is the first call to SelfDestruct
 	selfdestructed := !stateDb.HasSelfDestructed(common.Address(addr))
 
-	isCancun := a.evm.ChainConfig().IsCancun(a.evm.Context.BlockNumber, a.evm.Context.Time)
+	rules := a.evm.GetRules()
 	isNewContract := stateDb.IsNewContract(common.Address(addr))
 	isSelfTransfer := beneficiary == addr
 
@@ -514,16 +514,19 @@ func (a *runContextAdapter) SelfDestruct(addr tosca.Address, beneficiary tosca.A
 	balance := stateDb.GetBalance(common.Address(addr))
 
 	// Contracts are only destructed before Cancun or if they are marked as new
-	if !isCancun || isNewContract {
+	if !rules.IsCancun || isNewContract {
 		if !isSelfTransfer {
 			stateDb.AddBalance(common.Address(beneficiary), balance, tracing.BalanceIncreaseSelfdestruct)
+			stateDb.SubBalance(common.Address(addr), balance, tracing.BalanceDecreaseSelfdestruct)
+		} else if !rules.IsAmsterdam {
+			// Self-destructing to self burns the balance prior to EIP-8246.
+			stateDb.SubBalance(common.Address(addr), balance, tracing.BalanceDecreaseSelfdestruct)
 		}
-		stateDb.SubBalance(common.Address(addr), balance, tracing.BalanceDecreaseSelfdestruct)
 		stateDb.SelfDestruct(common.Address(addr))
 	}
 
 	// If the contract already exists only transfer if the beneficiary is not self
-	if isCancun && !isNewContract && !isSelfTransfer {
+	if rules.IsCancun && !isNewContract && !isSelfTransfer {
 		stateDb.SubBalance(common.Address(addr), balance, tracing.BalanceDecreaseSelfdestruct)
 		stateDb.AddBalance(common.Address(beneficiary), balance, tracing.BalanceIncreaseSelfdestruct)
 	}
