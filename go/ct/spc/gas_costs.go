@@ -17,7 +17,7 @@ import (
 	"github.com/0xsoniclabs/tosca/go/tosca"
 )
 
-// Prices shared by all revisions that distinguish cold and warm accesses.
+// Prices that Amsterdam leaves unchanged.
 const (
 	coldStorageAccess = 2100
 	warmAccess        = 100
@@ -25,24 +25,31 @@ const (
 	callStipend = 2300
 )
 
-// gasCosts are the prices that Amsterdam changes.
+// Mirroring the params.*Amsterdam constants of go-ethereum.
+const (
+	coldAccountAccessAmsterdam  = 3000
+	accountWriteAmsterdam       = 9000
+	storageWriteAmsterdam       = 10000
+	storageClearRefundAmsterdam = 11616
+	createAccessAmsterdam       = 12000
+
+	// State gas, priced per byte of the state entry created.
+	costPerStateByteAmsterdam = 1530
+	accountCreationAmsterdam  = 120 * costPerStateByteAmsterdam
+	storageCreationAmsterdam  = 64 * costPerStateByteAmsterdam
+)
+
+// gasCosts are the prices that Amsterdam changes, apart from those of SSTORE,
+// whose rules list their prices per revision.
 type gasCosts struct {
-	coldAccountAccess tosca.Gas
-	codeRead          tosca.Gas // on top of the access to the account
-	createAccess      tosca.Gas
+	coldAccountAccess    tosca.Gas
+	codeRead             tosca.Gas // on top of the access to the account
+	createAccess         tosca.Gas
+	accountCreationState tosca.Gas
 
 	callValueTransfer           tosca.Gas // includes the stipend granted to the callee
 	callAccountCreation         tosca.Gas // on top of callValueTransfer
 	selfDestructAccountCreation tosca.Gas
-
-	// Only set for Amsterdam, the SSTORE rules of older revisions list their
-	// prices themselves.
-	storageWrite       tosca.Gas
-	storageClearRefund tosca.Gas
-
-	// State gas, which is only charged since Amsterdam.
-	accountCreationState tosca.Gas
-	storageCreationState tosca.Gas
 }
 
 var preAmsterdamGasCosts = gasCosts{
@@ -53,18 +60,14 @@ var preAmsterdamGasCosts = gasCosts{
 	selfDestructAccountCreation: 25000,
 }
 
-// amsterdamGasCosts mirrors the params.*Amsterdam constants of go-ethereum.
 var amsterdamGasCosts = gasCosts{
-	coldAccountAccess:           3000,
+	coldAccountAccess:           coldAccountAccessAmsterdam,
 	codeRead:                    warmAccess,
-	createAccess:                12000,
-	callValueTransfer:           9000 + callStipend,
+	createAccess:                createAccessAmsterdam,
+	accountCreationState:        accountCreationAmsterdam,
+	callValueTransfer:           accountWriteAmsterdam + callStipend,
 	callAccountCreation:         0, // callValueTransfer already pays for writing the account
-	selfDestructAccountCreation: 9000,
-	storageWrite:                10000,
-	storageClearRefund:          11616,
-	accountCreationState:        120 * 1530, // bytes * cost per byte
-	storageCreationState:        64 * 1530,
+	selfDestructAccountCreation: accountWriteAmsterdam,
 }
 
 func gasCostsOf(revision tosca.Revision) gasCosts {
@@ -90,39 +93,4 @@ func repricedRevisionRanges(first tosca.Revision) []revisionRange {
 		{first, tosca.R15_Osaka},
 		{tosca.R16_Amsterdam, NewestSupportedRevision},
 	}
-}
-
-func coldAccountAccessCost(revision tosca.Revision) tosca.Gas {
-	return gasCostsOf(revision).coldAccountAccess
-}
-
-// codeReadCost is what EXTCODESIZE and EXTCODECOPY pay for reading the code,
-// on top of the access to the account.
-func codeReadCost(revision tosca.Revision) tosca.Gas {
-	return gasCostsOf(revision).codeRead
-}
-
-// callValueTransferCost includes the stipend granted to the callee.
-func callValueTransferCost(revision tosca.Revision) tosca.Gas {
-	return gasCostsOf(revision).callValueTransfer
-}
-
-func accountCreationStateCost(revision tosca.Revision) tosca.Gas {
-	return gasCostsOf(revision).accountCreationState
-}
-
-// callAccountCreationCost is zero where callValueTransferCost already pays for
-// writing the funded account.
-func callAccountCreationCost(revision tosca.Revision) tosca.Gas {
-	return gasCostsOf(revision).callAccountCreation
-}
-
-// selfDestructAccountCreationCost pays for writing the funded account, which a
-// SELFDESTRUCT has no value transfer cost to cover.
-func selfDestructAccountCreationCost(revision tosca.Revision) tosca.Gas {
-	return gasCostsOf(revision).selfDestructAccountCreation
-}
-
-func createAccessCost(revision tosca.Revision) tosca.Gas {
-	return gasCostsOf(revision).createAccess
 }

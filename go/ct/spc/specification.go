@@ -324,7 +324,7 @@ func getAllRules() []Rule {
 	for _, revisions := range repricedRevisionRanges(tosca.R09_Berlin) {
 		rules = append(rules, rulesFor(instruction{
 			op:        vm.BALANCE,
-			staticGas: 0 + coldAccountAccessCost(revisions.first), // dynamic cost for cold address
+			staticGas: 0 + gasCostsOf(revisions.first).coldAccountAccess, // dynamic cost for cold address
 			pops:      1,
 			pushes:    1,
 			conditions: []Condition{
@@ -590,13 +590,12 @@ func getAllRules() []Rule {
 	// state gas, which clearing the slot again refunds.
 	for rev := tosca.R16_Amsterdam; rev <= NewestSupportedRevision; rev++ {
 		const (
-			cold = tosca.Gas(coldStorageAccess)
-			warm = tosca.Gas(warmAccess)
+			cold        = tosca.Gas(coldStorageAccess)
+			warm        = tosca.Gas(warmAccess)
+			write       = tosca.Gas(storageWriteAmsterdam)
+			createSlot  = tosca.Gas(storageCreationAmsterdam)
+			clearRefund = tosca.Gas(storageClearRefundAmsterdam)
 		)
-		costs := gasCostsOf(rev)
-		write := costs.storageWrite
-		createSlot := costs.storageCreationState
-		clearRefund := costs.storageClearRefund
 		sstoreRules = append(sstoreRules, []sstoreOpParams{
 			// A slot whose current value differs from its original one is warm.
 			{revision: rev, warm: false, config: tosca.StorageAssigned, gasCost: cold}, // valid for 0 -> 0 -> 0 or X -> X -> X
@@ -1197,12 +1196,12 @@ func getAllRules() []Rule {
 	// --- EXTCODESIZE ---
 
 	for _, revisions := range repricedRevisionRanges(tosca.R09_Berlin) {
-		codeRead := codeReadCost(revisions.first)
+		costs := gasCostsOf(revisions.first)
 
 		// cold
 		rules = append(rules, rulesFor(instruction{
 			op:        vm.EXTCODESIZE,
-			staticGas: codeRead + coldAccountAccessCost(revisions.first), // dynamic cost for cold address
+			staticGas: costs.codeRead + costs.coldAccountAccess, // dynamic cost for cold address
 			pops:      1,
 			pushes:    1,
 			conditions: []Condition{
@@ -1224,7 +1223,7 @@ func getAllRules() []Rule {
 		// warm
 		rules = append(rules, rulesFor(instruction{
 			op:        vm.EXTCODESIZE,
-			staticGas: codeRead + warmAccess, // dynamic cost for warm address
+			staticGas: costs.codeRead + warmAccess, // dynamic cost for warm address
 			pops:      1,
 			pushes:    1,
 			conditions: []Condition{
@@ -1266,12 +1265,12 @@ func getAllRules() []Rule {
 	// --- EXTCODECOPY ---
 
 	for _, revisions := range repricedRevisionRanges(tosca.R09_Berlin) {
-		codeRead := codeReadCost(revisions.first)
+		costs := gasCostsOf(revisions.first)
 
 		// cold
 		rules = append(rules, rulesFor(instruction{
 			op:        vm.EXTCODECOPY,
-			staticGas: codeRead + coldAccountAccessCost(revisions.first),
+			staticGas: costs.codeRead + costs.coldAccountAccess,
 			pops:      4,
 			pushes:    0,
 			conditions: []Condition{
@@ -1292,7 +1291,7 @@ func getAllRules() []Rule {
 		// warm
 		rules = append(rules, rulesFor(instruction{
 			op:        vm.EXTCODECOPY,
-			staticGas: codeRead + warmAccess,
+			staticGas: costs.codeRead + warmAccess,
 			pops:      4,
 			pushes:    0,
 			conditions: []Condition{
@@ -1471,7 +1470,7 @@ func getAllRules() []Rule {
 					conditions = append(conditions, IsAddressWarm(Param(0)))
 				} else {
 					name += "_cold"
-					staticGas = coldAccountAccessCost(revision)
+					staticGas = gasCostsOf(revision).coldAccountAccess
 					conditions = append(conditions, IsAddressCold(Param(0)))
 				}
 
@@ -1805,12 +1804,13 @@ func getAllRules() []Rule {
 	// Whether the new account is empty, and thus charged, is left to the effect.
 	for _, revisions := range repricedRevisionRanges(MinRevision) {
 		revisionBounds := RevisionBounds(revisions.first, revisions.last)
-		reservoirs := reservoirCases(accountCreationStateCost(revisions.first), 0)
+		costs := gasCostsOf(revisions.first)
+		reservoirs := reservoirCases(costs.accountCreationState, 0)
 
 		rules = append(rules, rulesFor(instruction{
 			op:        vm.CREATE,
 			name:      "_static_" + revisions.name(),
-			staticGas: createAccessCost(revisions.first),
+			staticGas: costs.createAccess,
 			pops:      3,
 			pushes:    1,
 			conditions: []Condition{
@@ -1829,7 +1829,7 @@ func getAllRules() []Rule {
 			rules = append(rules, rulesFor(instruction{
 				op:        vm.CREATE,
 				name:      "_" + revisions.name() + reservoir.nameSuffix,
-				staticGas: createAccessCost(revisions.first),
+				staticGas: costs.createAccess,
 				pops:      3,
 				pushes:    1,
 				conditions: append([]Condition{
@@ -1850,7 +1850,7 @@ func getAllRules() []Rule {
 		rules = append(rules, rulesFor(instruction{
 			op:        vm.CREATE2,
 			name:      "_static_" + revisions.name(),
-			staticGas: createAccessCost(revisions.first),
+			staticGas: costs.createAccess,
 			pops:      4,
 			pushes:    1,
 			conditions: []Condition{
@@ -1870,7 +1870,7 @@ func getAllRules() []Rule {
 			rules = append(rules, rulesFor(instruction{
 				op:        vm.CREATE2,
 				name:      "_" + revisions.name() + reservoir.nameSuffix,
-				staticGas: createAccessCost(revisions.first),
+				staticGas: costs.createAccess,
 				pops:      4,
 				pushes:    1,
 				conditions: append([]Condition{
@@ -1954,7 +1954,7 @@ func createEffect(s *st.State, callKind tosca.CallKind) {
 	// call depth and nonce checks that may abort a creation are not modeled.
 	accountCreationStateGas := tosca.Gas(0)
 	if s.Accounts.IsEmpty(newContractAddress(callKind, s.CallContext.AccountAddress, saltU256, input)) {
-		accountCreationStateGas = accountCreationStateCost(s.Revision)
+		accountCreationStateGas = gasCostsOf(s.Revision).accountCreationState
 	}
 	if !chargeStateGas(s, accountCreationStateGas) {
 		s.Status = st.Failed
@@ -2544,7 +2544,7 @@ func makeSelfDestructRules(
 
 	stateCost := tosca.Gas(0)
 	if originatorHasFunds && beneficiaryAccountIsEmpty {
-		stateCost = accountCreationStateCost(revision)
+		stateCost = gasCostsOf(revision).accountCreationState
 	}
 
 	rules := []Rule{}
@@ -2576,7 +2576,7 @@ func selfDestructEffect(s *st.State) {
 
 	// Add warm-up costs if the beneficiary account is cold.
 	if s.Revision > tosca.R07_Istanbul && !s.Accounts.IsWarm(beneficiaryAccount) {
-		dynamicCost += coldAccountAccessCost(s.Revision)
+		dynamicCost += gasCostsOf(s.Revision).coldAccountAccess
 		s.Accounts.MarkWarm(beneficiaryAccount)
 	}
 
@@ -2585,8 +2585,8 @@ func selfDestructEffect(s *st.State) {
 	if !originatorBalance.IsZero() {
 		// If the target account is empty, the account creation fee is added.
 		if s.Accounts.IsEmpty(beneficiaryAccount) {
-			dynamicCost += selfDestructAccountCreationCost(s.Revision)
-			stateCost = accountCreationStateCost(s.Revision)
+			dynamicCost += gasCostsOf(s.Revision).selfDestructAccountCreation
+			stateCost = gasCostsOf(s.Revision).accountCreationState
 		}
 	}
 
@@ -2768,7 +2768,7 @@ func getRulesForCall(
 		if warm {
 			addressAccessCost = warmAccess
 		} else {
-			addressAccessCost = coldAccountAccessCost(revision)
+			addressAccessCost = gasCostsOf(revision).coldAccountAccess
 		}
 	}
 
@@ -2865,7 +2865,7 @@ func getRulesForCall(
 	// Whether the target is empty, and thus charged, is left to the effect.
 	accountCreation := tosca.Gas(0)
 	if op == vm.CALL && !static && !zeroValue {
-		accountCreation = accountCreationStateCost(revision)
+		accountCreation = gasCostsOf(revision).accountCreationState
 	}
 
 	rules := []Rule{}
@@ -2910,15 +2910,15 @@ func callEffect(s *st.State, addrAccessCost tosca.Gas, op vm.OpCode) {
 	// Compute the value transfer costs.
 	positiveValueCost := tosca.Gas(0)
 	if !isValueZero {
-		positiveValueCost = callValueTransferCost(s.Revision)
+		positiveValueCost = gasCostsOf(s.Revision).callValueTransfer
 	}
 
 	// If an account is implicitly created, this costs extra.
 	valueToEmptyAccountCost := tosca.Gas(0)
 	accountCreationStateGas := tosca.Gas(0)
 	if !isValueZero && s.Accounts.IsEmpty(target.Bytes20be()) && op != vm.CALLCODE {
-		valueToEmptyAccountCost = callAccountCreationCost(s.Revision)
-		accountCreationStateGas = accountCreationStateCost(s.Revision)
+		valueToEmptyAccountCost = gasCostsOf(s.Revision).callAccountCreation
+		accountCreationStateGas = gasCostsOf(s.Revision).accountCreationState
 	}
 
 	// Apply costs releated to delegate designator.
@@ -2933,7 +2933,7 @@ func callEffect(s *st.State, addrAccessCost tosca.Gas, op vm.OpCode) {
 				delegationDesignatorAccessCost = warmAccess
 			} else {
 				s.Accounts.MarkWarm(delegateAddress)
-				delegationDesignatorAccessCost = coldAccountAccessCost(s.Revision)
+				delegationDesignatorAccessCost = gasCostsOf(s.Revision).coldAccountAccess
 			}
 		}
 	}
