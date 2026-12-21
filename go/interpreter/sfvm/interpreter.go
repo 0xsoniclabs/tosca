@@ -392,6 +392,12 @@ func steps(c *context, oneStepOnly bool) (status, error) {
 			opDup(c, 15)
 		case vm.DUP16:
 			opDup(c, 16)
+		case vm.DUPN:
+			err = opDupN(c)
+		case vm.SWAPN:
+			err = opSwapN(c)
+		case vm.EXCHANGE:
+			err = opExchange(c)
 		case vm.RETURN:
 			err = opEndWithResult(c)
 			status = statusReturned

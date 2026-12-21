@@ -22,8 +22,9 @@ import (
 func TestGas_getStaticGasPrices_MatchesTheSpecificationForEveryOpCodeAndRevision(t *testing.T) {
 	// Static gas prices as of Istanbul, taken from the Yellow Paper (Appendix G)
 	// and EIP-150, EIP-1884, EIP-2200, EIP-3198, EIP-3855, EIP-4844, EIP-5656,
-	// EIP-7843 and EIP-7939. Opcodes introduced after Istanbul are listed with the
-	// price they have from their introduction on; the table is not revision gated.
+	// EIP-7843, EIP-7939 and EIP-8024. Opcodes introduced after Istanbul are
+	// listed with the price they have from their introduction on; the table is
+	// not revision gated.
 	istanbul := map[vm.OpCode]tosca.Gas{
 		vm.STOP: 0, vm.ADD: 3, vm.MUL: 5, vm.SUB: 3, vm.DIV: 5, vm.SDIV: 5, vm.MOD: 5, vm.SMOD: 5,
 		vm.ADDMOD: 8, vm.MULMOD: 8, vm.EXP: 10, vm.SIGNEXTEND: 5,
@@ -40,6 +41,7 @@ func TestGas_getStaticGasPrices_MatchesTheSpecificationForEveryOpCodeAndRevision
 		vm.JUMP: 8, vm.JUMPI: 10, vm.PC: 2, vm.MSIZE: 2, vm.GAS: 2, vm.JUMPDEST: 1,
 		vm.TLOAD: 100, vm.TSTORE: 100, vm.MCOPY: 3, vm.PUSH0: 2,
 		vm.LOG0: 375, vm.LOG1: 750, vm.LOG2: 1125, vm.LOG3: 1500, vm.LOG4: 1875,
+		vm.DUPN: 3, vm.SWAPN: 3, vm.EXCHANGE: 3,
 		vm.CREATE: 32000, vm.CALL: 700, vm.CALLCODE: 700, vm.RETURN: 0, vm.DELEGATECALL: 700,
 		vm.CREATE2: 32000, vm.STATICCALL: 700, vm.REVERT: 0, vm.INVALID: 0, vm.SELFDESTRUCT: 5000,
 	}

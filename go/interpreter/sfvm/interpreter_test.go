@@ -673,6 +673,14 @@ func fillStackFor(op vm.OpCode, stack *stack, code tosca.Code) error {
 	limits := _precomputedStackLimits.get(op)
 	stack.stackPointer = limits.min
 
+	if hasImmediateOperand(op) {
+		operand := byte(0)
+		if len(code) > 1 {
+			operand = code[1]
+		}
+		stack.stackPointer = minStackSizeForImmediate(op, operand)
+	}
+
 	// jump instructions need a valid jump destination
 	if isJump(op) {
 		counter := slices.IndexFunc(code, func(v byte) bool {
@@ -694,10 +702,6 @@ var _isUndefinedOpCodeRegex = regexp.MustCompile(`^op\(0x[0-9A-Fa-f]+\)$`)
 
 func isExecutable(op vm.OpCode) bool {
 	if slices.Contains([]vm.OpCode{vm.INVALID}, op) {
-		return false
-	}
-	// Not implemented yet.
-	if slices.Contains([]vm.OpCode{vm.DUPN, vm.SWAPN, vm.EXCHANGE}, op) {
 		return false
 	}
 	return !_isUndefinedOpCodeRegex.MatchString(op.String())
@@ -799,23 +803,23 @@ var _introducedIn = newOpCodePropertyMap(func(op vm.OpCode) tosca.Revision {
 		return tosca.R13_Cancun
 	case vm.CLZ:
 		return tosca.R15_Osaka
-	case vm.SLOTNUM:
+	case vm.SLOTNUM, vm.DUPN, vm.SWAPN, vm.EXCHANGE:
 		return tosca.R16_Amsterdam
 	}
 	return tosca.R07_Istanbul
 })
 
-// forEachRevision runs a test for each revision starting from the revision
-// where the operation was introduced.
+// forEachRevision runs a test for each revision from the one where the
+// operation was introduced up to the newest supported revision, and at least
+// for the revision of introduction, even if it is not supported yet.
 // It creates a new testing scope to name the test after the revision.
 func forEachRevision(
 	t *testing.T, op vm.OpCode,
 	f func(t *testing.T, revision tosca.Revision)) {
 
-	for revision := tosca.R07_Istanbul; revision <= newestSupportedRevision; revision++ {
-		if revision < _introducedIn.get(op) {
-			continue
-		}
+	introducedIn := _introducedIn.get(op)
+	newest := max(introducedIn, newestSupportedRevision)
+	for revision := introducedIn; revision <= newest; revision++ {
 		t.Run(revision.String(), func(t *testing.T) {
 			f(t, revision)
 		})
