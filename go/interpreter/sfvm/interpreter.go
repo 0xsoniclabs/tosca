@@ -438,6 +438,8 @@ func steps(c *context, oneStepOnly bool) (status, error) {
 			opTimestamp(c)
 		case vm.NUMBER:
 			opNumber(c)
+		case vm.SLOTNUM:
+			err = opSlotNum(c)
 		case vm.GASLIMIT:
 			opGasLimit(c)
 		case vm.GASPRICE:
