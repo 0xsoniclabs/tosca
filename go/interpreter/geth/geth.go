@@ -20,6 +20,7 @@ import (
 	"github.com/0xsoniclabs/tosca/go/tosca"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/tracing"
+	"github.com/ethereum/go-ethereum/core/types"
 	geth "github.com/ethereum/go-ethereum/core/vm"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
@@ -35,19 +36,13 @@ func init() {
 type gethVm struct{}
 
 // Defines the newest supported revision for this interpreter implementation.
-// Amsterdam is excluded because the CT specification does not model it yet:
-// it lacks the transfer log EIP-7708 has SELFDESTRUCT emit.
-const newestSupportedRevision = tosca.R15_Osaka
+const newestSupportedRevision = tosca.R16_Amsterdam
 
 func (m *gethVm) Run(parameters tosca.Parameters) (tosca.Result, error) {
 	if parameters.Revision > newestSupportedRevision {
 		return tosca.Result{}, &tosca.ErrUnsupportedRevision{Revision: parameters.Revision}
 	}
-	return run(parameters)
-}
 
-// run is Run without the revision check, so tests can cover newer revisions.
-func run(parameters tosca.Parameters) (tosca.Result, error) {
 	evm, contract, stateDb := createGethInterpreterContext(parameters)
 	defer evm.Release()
 
@@ -224,12 +219,13 @@ func createGethInterpreterContext(parameters tosca.Parameters) (*geth.EVM, *geth
 
 // --- Adapter ---
 
-// transferFunc subtracts amount from sender and adds amount to recipient using the given Db
-// Now is doing nothing as this is not changing gas computation
-func transferFunc(stateDB geth.StateDB, callerAddress common.Address, to common.Address, value *uint256.Int, _ *params.Rules) {
-	// Can be something like this:
-	stateDB.SubBalance(callerAddress, value, tracing.BalanceChangeTransfer)
-	stateDB.AddBalance(to, value, tracing.BalanceChangeTransfer)
+// transferFunc moves value from sender to recipient and logs the transfer if the rules require it.
+func transferFunc(stateDB geth.StateDB, sender common.Address, recipient common.Address, value *uint256.Int, rules *params.Rules) {
+	stateDB.SubBalance(sender, value, tracing.BalanceChangeTransfer)
+	stateDB.AddBalance(recipient, value, tracing.BalanceChangeTransfer)
+	if rules.IsAmsterdam && !value.IsZero() && sender != recipient {
+		stateDB.AddLog(types.EthTransferLog(sender, recipient, value))
+	}
 }
 
 // canTransferFunc is the signature of a transfer function
