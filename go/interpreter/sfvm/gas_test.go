@@ -61,7 +61,11 @@ func TestGas_getStaticGasPrices_MatchesTheSpecificationForEveryOpCodeAndRevision
 		vm.CALL, vm.CALLCODE, vm.STATICCALL, vm.DELEGATECALL,
 	}
 
-	for revision := tosca.R07_Istanbul; revision <= newestSupportedRevision; revision++ {
+	repricedFromAmsterdam := map[vm.OpCode]tosca.Gas{
+		vm.CREATE: CreateAccessCostAmsterdam, vm.CREATE2: CreateAccessCostAmsterdam,
+	}
+
+	for _, revision := range tosca.GetAllKnownRevisions() {
 		t.Run(revision.String(), func(t *testing.T) {
 			require := require.New(t)
 			want := map[vm.OpCode]tosca.Gas{}
@@ -74,6 +78,10 @@ func TestGas_getStaticGasPrices_MatchesTheSpecificationForEveryOpCodeAndRevision
 				}
 				if revision >= tosca.R09_Berlin && slices.Contains(zeroedFromBerlin, op) {
 					price = 0
+				}
+				repriced, found := repricedFromAmsterdam[op]
+				if found && revision >= tosca.R16_Amsterdam {
+					price = repriced
 				}
 				want[op] = price
 				got[op] = getStaticGasPrices(revision).get(op)
@@ -116,9 +124,17 @@ func TestGas_getDynamicCostsForSstore_exhaustive(t *testing.T) {
 
 	specs := map[tosca.Revision]func(storageStateExample) tosca.Gas{
 		// source: https://www.evm.codes/?fork=istanbul
-		tosca.R07_Istanbul: makeSpec(20000, 5000, 800),
+		tosca.R07_Istanbul: makeSpec(
+			SstoreSetGasEIP2200,
+			SstoreResetGasEIP2200,
+			SloadGasEIP2200,
+		),
 		// source: https://www.evm.codes/?fork=berlin
-		tosca.R09_Berlin: makeSpec(20000, 2900, 100),
+		tosca.R09_Berlin: makeSpec(
+			SstoreSetGasEIP2200,
+			SstoreResetGasEIP2200-ColdSloadCostEIP2929,
+			WarmStorageReadCostEIP2929,
+		),
 	}
 
 	// All other revisions inherit the definition from their predecessor.
@@ -128,7 +144,12 @@ func TestGas_getDynamicCostsForSstore_exhaustive(t *testing.T) {
 	specs[tosca.R13_Cancun] = specs[tosca.R12_Shanghai]
 	specs[tosca.R14_Prague] = specs[tosca.R13_Cancun]
 	specs[tosca.R15_Osaka] = specs[tosca.R14_Prague]
-	specs[tosca.R16_Amsterdam] = specs[tosca.R15_Osaka]
+	// Creating a slot is charged in the state dimension, see EIP-8037.
+	specs[tosca.R16_Amsterdam] = makeSpec(
+		WarmStorageReadCostEIP2929+StorageWriteCostAmsterdam,
+		WarmStorageReadCostEIP2929+StorageWriteCostAmsterdam,
+		WarmStorageReadCostEIP2929,
+	)
 
 	// Check that gas prices are computed correctly.
 	for _, revision := range tosca.GetAllKnownRevisions() {
@@ -195,11 +216,23 @@ func TestGas_getRefundForSstore_exhaustive(t *testing.T) {
 
 	specs := map[tosca.Revision]func(storageStateExample) tosca.Gas{
 		// source: https://www.evm.codes/?fork=istanbul
-		tosca.R07_Istanbul: makeSpec(15000, 19200, 4200),
+		tosca.R07_Istanbul: makeSpec(
+			SstoreClearsScheduleRefundEIP2200,
+			SstoreSetGasEIP2200-SloadGasEIP2200,
+			SstoreResetGasEIP2200-SloadGasEIP2200,
+		),
 		// source: https://www.evm.codes/?fork=berlin
-		tosca.R09_Berlin: makeSpec(15000, 20000-100, 5000-2100-100),
+		tosca.R09_Berlin: makeSpec(
+			SstoreClearsScheduleRefundEIP2200,
+			SstoreSetGasEIP2200-WarmStorageReadCostEIP2929,
+			SstoreResetGasEIP2200-ColdSloadCostEIP2929-WarmStorageReadCostEIP2929,
+		),
 		// source: https://www.evm.codes/?fork=london
-		tosca.R10_London: makeSpec(4800, 20000-100, 5000-2100-100),
+		tosca.R10_London: makeSpec(
+			SstoreClearsScheduleRefundEIP3529,
+			SstoreSetGasEIP2200-WarmStorageReadCostEIP2929,
+			SstoreResetGasEIP2200-ColdSloadCostEIP2929-WarmStorageReadCostEIP2929,
+		),
 	}
 	// All other revisions inherit the definition from their predecessor.
 	specs[tosca.R11_Paris] = specs[tosca.R10_London]
@@ -207,7 +240,11 @@ func TestGas_getRefundForSstore_exhaustive(t *testing.T) {
 	specs[tosca.R13_Cancun] = specs[tosca.R12_Shanghai]
 	specs[tosca.R14_Prague] = specs[tosca.R13_Cancun]
 	specs[tosca.R15_Osaka] = specs[tosca.R14_Prague]
-	specs[tosca.R16_Amsterdam] = specs[tosca.R15_Osaka]
+	specs[tosca.R16_Amsterdam] = makeSpec(
+		StorageClearRefundAmsterdam,
+		StorageWriteCostAmsterdam,
+		StorageWriteCostAmsterdam,
+	)
 
 	// Check that gas prices are computed correctly.
 	for _, revision := range tosca.GetAllKnownRevisions() {

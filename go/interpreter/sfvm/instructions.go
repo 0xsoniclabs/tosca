@@ -231,8 +231,8 @@ func opSstore(c *context) error {
 		return errStaticContextViolation
 	}
 
-	// EIP-2200 demands that at least 2300 gas is available for SSTORE
-	if c.gas <= 2300 {
+	// EIP-2200 demands that more than the sentry gas is available for SSTORE
+	if c.gas <= SstoreSentryGasEIP2200 {
 		return errOutOfGas
 	}
 
@@ -242,7 +242,7 @@ func opSstore(c *context) error {
 	cost := tosca.Gas(0)
 	if c.isAtLeast(tosca.R09_Berlin) &&
 		c.context.AccessStorage(c.params.Recipient, key) == tosca.ColdAccess {
-		cost += 2100
+		cost += getSstoreColdAccessSurcharge(c.params.Revision)
 	}
 
 	storageStatus := c.context.SetStorage(c.params.Recipient, key, value)
@@ -263,10 +263,8 @@ func opSload(c *context) error {
 	slot := tosca.Key(top.Bytes32())
 	if c.isAtLeast(tosca.R09_Berlin) {
 		// charge costs for warm/cold slot access
-		costs := tosca.Gas(100)
-		if c.context.AccessStorage(addr, slot) == tosca.ColdAccess {
-			costs = 2100
-		}
+		accessStatus := c.context.AccessStorage(addr, slot)
+		costs := getStorageAccessCost(c.params.Revision, accessStatus)
 		if err := c.useGas(costs); err != nil {
 			return err
 		}
@@ -629,7 +627,8 @@ func opBalance(c *context) error {
 	slot := c.stack.peek()
 	address := tosca.Address(slot.Bytes20())
 	if c.isAtLeast(tosca.R09_Berlin) {
-		if err := c.useGas(getAccessCost(c.context.AccessAccount(address))); err != nil {
+		cost := getAccountAccessCost(c.params.Revision, c.context.AccessAccount(address))
+		if err := c.useGas(cost); err != nil {
 			return err
 		}
 	}
@@ -690,12 +689,13 @@ func opSelfdestruct(c *context) (status, error) {
 		// as https://eips.ethereum.org/EIPS/eip-2929#selfdestruct-changes says,
 		// selfdestruct does not charge for warm access
 		if accessStatus := c.context.AccessAccount(beneficiary); accessStatus != tosca.WarmAccess {
-			cost += getAccessCost(accessStatus)
+			cost += getAccountAccessCost(c.params.Revision, accessStatus)
 		}
 	}
 
 	balance := c.context.GetBalance(c.params.Recipient)
 	cost += selfDestructNewAccountCost(
+		c.params.Revision,
 		isEmpty(c.context, beneficiary),
 		balance,
 	)
@@ -714,14 +714,20 @@ func opSelfdestruct(c *context) (status, error) {
 	return statusSelfDestructed, nil
 }
 
-func selfDestructNewAccountCost(beneficiaryEmpty bool, balance tosca.Value) tosca.Gas {
-	if beneficiaryEmpty && balance != (tosca.Value{}) {
-		// cost of creating an account defined in eip-150 (see https://eips.ethereum.org/EIPS/eip-150)
-		// CreateBySelfdestructGas is used when the refunded account is one that does
-		// not exist. This logic is similar to call.
-		return 25_000
+func selfDestructNewAccountCost(
+	revision tosca.Revision,
+	beneficiaryEmpty bool,
+	balance tosca.Value,
+) tosca.Gas {
+	if !beneficiaryEmpty || balance == (tosca.Value{}) {
+		return 0
 	}
-	return 0
+	if revision >= tosca.R16_Amsterdam {
+		// Unlike for a CALL, no value transfer cost covers the write.
+		return AccountWriteCostAmsterdam
+	}
+	// cost of creating an account defined in eip-150 (see https://eips.ethereum.org/EIPS/eip-150)
+	return CreateBySelfdestructGas
 }
 
 // EIP-7708 logs value transfers like ERC-20 Transfer events, emitted from the
@@ -807,7 +813,8 @@ func opExtcodesize(c *context) error {
 	top := c.stack.peek()
 	address := tosca.Address(top.Bytes20())
 	if c.isAtLeast(tosca.R09_Berlin) {
-		if err := c.useGas(getAccessCost(c.context.AccessAccount(address))); err != nil {
+		cost := getAccountAccessCost(c.params.Revision, c.context.AccessAccount(address))
+		if err := c.useGas(cost + getCodeReadCost(c.params.Revision)); err != nil {
 			return err
 		}
 	}
@@ -819,7 +826,8 @@ func opExtcodehash(c *context) error {
 	slot := c.stack.peek()
 	address := tosca.Address(slot.Bytes20())
 	if c.isAtLeast(tosca.R09_Berlin) {
-		if err := c.useGas(getAccessCost(c.context.AccessAccount(address))); err != nil {
+		cost := getAccountAccessCost(c.params.Revision, c.context.AccessAccount(address))
+		if err := c.useGas(cost); err != nil {
 			return err
 		}
 	}
@@ -856,7 +864,7 @@ func genericCreate(c *context, kind tosca.CallKind) error {
 	}
 
 	if c.isAtLeast(tosca.R12_Shanghai) {
-		initCodeCost, err := computeCodeSizeCost(size.Uint64())
+		initCodeCost, err := computeCodeSizeCost(c.params.Revision, size.Uint64())
 		if err != nil {
 			return err
 		}
@@ -918,18 +926,12 @@ func genericCreate(c *context, kind tosca.CallKind) error {
 
 // computeCodeSizeCost checks the size of the init code.
 // Returns the gas cost for the size of the init code and nil, or
-// zero and an error if size is greater than MaxInitCodeSize.
-func computeCodeSizeCost(size uint64) (tosca.Gas, error) {
-	const (
-		maxCodeSize     = 24576           // Maximum bytecode to permit for a contract
-		maxInitCodeSize = 2 * maxCodeSize // Maximum initcode to permit in a creation transaction and create instructions
-	)
-	if size > maxInitCodeSize {
+// zero and an error if size is greater than getMaxInitCodeSize.
+func computeCodeSizeCost(revision tosca.Revision, size uint64) (tosca.Gas, error) {
+	if size > getMaxInitCodeSize(revision) {
 		return 0, errInitCodeTooLarge
 	}
-	// Once per word of the init code when creating a contract.
-	const initCodeWordGas = 2
-	return tosca.Gas(initCodeWordGas * tosca.SizeInWords(size)), nil
+	return InitCodeWordGas * tosca.Gas(tosca.SizeInWords(size)), nil
 }
 
 // getData performs offsetting checks when accessing slices which are not
@@ -972,21 +974,13 @@ func opExtCodeCopy(c *context) error {
 	address := c.stack.pop().Bytes20()
 
 	if c.isAtLeast(tosca.R09_Berlin) {
-		if err := c.useGas(getAccessCost(c.context.AccessAccount(address))); err != nil {
+		cost := getAccountAccessCost(c.params.Revision, c.context.AccessAccount(address))
+		if err := c.useGas(cost + getCodeReadCost(c.params.Revision)); err != nil {
 			return err
 		}
 	}
 
 	return genericDataCopy(c, c.context.GetCode(address))
-}
-
-func getAccessCost(accessStatus tosca.AccessStatus) tosca.Gas {
-	// EIP-2929 says that cold access cost is 2600 and warm is 100.
-	// (https://eips.ethereum.org/EIPS/eip-2929)
-	if accessStatus == tosca.ColdAccess {
-		return tosca.Gas(2600)
-	}
-	return tosca.Gas(100)
 }
 
 func genericCall(c *context, kind tosca.CallKind) error {
@@ -1018,7 +1012,8 @@ func genericCall(c *context, kind tosca.CallKind) error {
 
 	// from berlin onwards access cost changes depending on warm/cold access.
 	if c.isAtLeast(tosca.R09_Berlin) {
-		if err := c.useGas(getAccessCost(c.context.AccessAccount(toAddr))); err != nil {
+		cost := getAccountAccessCost(c.params.Revision, c.context.AccessAccount(toAddr))
+		if err := c.useGas(cost); err != nil {
 			return err
 		}
 	}
@@ -1027,7 +1022,8 @@ func genericCall(c *context, kind tosca.CallKind) error {
 	if c.isAtLeast(tosca.R14_Prague) {
 		target, isDelegation := parseDelegationDesignation(c.context.GetCode(toAddr))
 		if isDelegation {
-			if err := c.useGas(getAccessCost(c.context.AccessAccount(target))); err != nil {
+			cost := getAccountAccessCost(c.params.Revision, c.context.AccessAccount(target))
+			if err := c.useGas(cost); err != nil {
 				return err
 			}
 		}
@@ -1036,7 +1032,7 @@ func genericCall(c *context, kind tosca.CallKind) error {
 	// for static and delegate calls, the following value checks will always be zero.
 	// Charge for transferring value to a new address
 	if !value.IsZero() {
-		if err := c.useGas(CallValueTransferGas); err != nil {
+		if err := c.useGas(getCallValueTransferCost(c.params.Revision)); err != nil {
 			return err
 		}
 	}
@@ -1044,7 +1040,7 @@ func genericCall(c *context, kind tosca.CallKind) error {
 	// EIP158 states that non-zero value calls that create a new account should
 	// be charged an additional gas fee.
 	if kind == tosca.Call && !value.IsZero() && isEmpty(c.context, toAddr) {
-		if err := c.useGas(CallNewAccountGas); err != nil {
+		if err := c.useGas(getCallAccountCreationCost(c.params.Revision)); err != nil {
 			return err
 		}
 	}
