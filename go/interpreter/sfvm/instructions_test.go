@@ -13,6 +13,7 @@ package sfvm
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -1296,6 +1297,71 @@ func TestSelfDestruct_ProperlyReportsNotEnoughGas(t *testing.T) {
 
 			})
 		}
+	}
+}
+
+func TestSelfDestruct_ReportsTheMovedBalanceInATransferLogSinceAmsterdam(t *testing.T) {
+	self := tosca.Address{2}
+	beneficiary := tosca.Address{1}
+	balance := tosca.Value{31: 5}
+	logAddress, err := hex.DecodeString("fffffffffffffffffffffffffffffffffffffffe")
+	require.NoError(t, err)
+	// keccak256("Transfer(address,address,uint256)")
+	transferEvent, err := hex.DecodeString("ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef")
+	require.NoError(t, err)
+
+	tests := map[string]struct {
+		revision    tosca.Revision
+		beneficiary tosca.Address
+		balance     tosca.Value
+		destructed  bool
+		wantLog     bool
+	}{
+		"transfer to another account":  {tosca.R16_Amsterdam, beneficiary, balance, true, true},
+		"transfer without destruction": {tosca.R16_Amsterdam, beneficiary, balance, false, true},
+		"transfer of nothing":          {tosca.R16_Amsterdam, beneficiary, tosca.Value{}, true, false},
+		"transfer to self":             {tosca.R16_Amsterdam, self, balance, true, false},
+		"before amsterdam":             {tosca.R15_Osaka, beneficiary, balance, true, false},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			runContext := tosca.NewMockRunContext(ctrl)
+			runContext.EXPECT().AccessAccount(test.beneficiary).Return(tosca.WarmAccess)
+			runContext.EXPECT().GetBalance(self).Return(test.balance).AnyTimes()
+			if test.beneficiary != self {
+				runContext.EXPECT().GetBalance(test.beneficiary).Return(tosca.Value{1}).AnyTimes()
+			}
+			runContext.EXPECT().GetNonce(gomock.Any()).AnyTimes()
+			runContext.EXPECT().GetCodeSize(gomock.Any()).AnyTimes()
+			runContext.EXPECT().SelfDestruct(self, test.beneficiary).Return(test.destructed)
+			if test.wantLog {
+				var from, to tosca.Hash
+				copy(from[12:], self[:])
+				copy(to[12:], test.beneficiary[:])
+				runContext.EXPECT().EmitLog(tosca.Log{
+					Address: tosca.Address(logAddress),
+					Topics:  []tosca.Hash{tosca.Hash(transferEvent), from, to},
+					Data:    test.balance[:],
+				})
+			}
+
+			ctxt := getEmptyContext()
+			ctxt.params.Revision = test.revision
+			ctxt.params.Recipient = self
+			ctxt.context = runContext
+			ctxt.gas = 1 << 20
+			ctxt.stack.push(new(uint256.Int).SetBytes(test.beneficiary[:]))
+
+			status, err := opSelfdestruct(&ctxt)
+			if err != nil {
+				t.Fatalf("execution failed: %v", err)
+			}
+			if want, got := statusSelfDestructed, status; want != got {
+				t.Fatalf("unexpected status, wanted %v, got %v", want, got)
+			}
+		})
 	}
 }
 
