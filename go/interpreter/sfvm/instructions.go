@@ -12,7 +12,9 @@ package sfvm
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math"
+	"slices"
 
 	"github.com/0xsoniclabs/tosca/go/tosca"
 	"github.com/0xsoniclabs/tosca/go/tosca/vm"
@@ -252,6 +254,12 @@ func opSstore(c *context) error {
 		return err
 	}
 
+	stateCost, stateRefund := getStateCostsForSstore(c.params.Revision, storageStatus)
+	if err := c.useStateGas(stateCost); err != nil {
+		return err
+	}
+	c.refundStateGas(stateRefund)
+
 	c.refund += getRefundForSstore(c.params.Revision, storageStatus)
 	return nil
 }
@@ -324,7 +332,7 @@ func opCallDataload(c *context) {
 	top.SetBytes(value)
 }
 
-func genericDataCopy(c *context, source []byte) error {
+func genericDataCopy(c *context, source func() []byte) error {
 	var (
 		memOffset  = c.stack.pop()
 		dataOffset = c.stack.pop()
@@ -343,7 +351,7 @@ func genericDataCopy(c *context, source []byte) error {
 	}
 
 	// length overflow has been checked by getSlice
-	dataCopy := getData(source, dataOffset, length.Uint64())
+	dataCopy := getData(source(), dataOffset, length.Uint64())
 	copy(data, dataCopy)
 	return nil
 }
@@ -683,24 +691,29 @@ func opSelfdestruct(c *context) (status, error) {
 	}
 
 	beneficiary := tosca.Address(c.stack.pop().Bytes20())
-	// Selfdestruct gas cost defined in EIP-105 (see https://eips.ethereum.org/EIPS/eip-150)
-	cost := tosca.Gas(0)
 	if c.isAtLeast(tosca.R09_Berlin) {
 		// as https://eips.ethereum.org/EIPS/eip-2929#selfdestruct-changes says,
 		// selfdestruct does not charge for warm access
 		if accessStatus := c.context.AccessAccount(beneficiary); accessStatus != tosca.WarmAccess {
-			cost += getAccountAccessCost(c.params.Revision, accessStatus)
+			// The access is paid before the beneficiary is read, so that a
+			// failing access leaves it out of EIP-7928's block access list.
+			cost := getAccountAccessCost(c.params.Revision, accessStatus)
+			if err := c.useGas(cost); err != nil {
+				return statusStopped, err
+			}
 		}
 	}
 
 	balance := c.context.GetBalance(c.params.Recipient)
-	cost += selfDestructNewAccountCost(
+	newAccountCost, newAccountStateCost := selfDestructNewAccountCost(
 		c.params.Revision,
 		isEmpty(c.context, beneficiary),
 		balance,
 	)
-	// even death is not for free
-	if err := c.useGas(cost); err != nil {
+	if err := c.useGas(newAccountCost); err != nil {
+		return statusStopped, err
+	}
+	if err := c.useStateGas(newAccountStateCost); err != nil {
 		return statusStopped, err
 	}
 
@@ -718,16 +731,16 @@ func selfDestructNewAccountCost(
 	revision tosca.Revision,
 	beneficiaryEmpty bool,
 	balance tosca.Value,
-) tosca.Gas {
+) (gas tosca.Gas, stateGas tosca.Gas) {
 	if !beneficiaryEmpty || balance == (tosca.Value{}) {
-		return 0
+		return 0, 0
 	}
 	if revision >= tosca.R16_Amsterdam {
 		// Unlike for a CALL, no value transfer cost covers the write.
-		return AccountWriteCostEIP8038
+		return AccountWriteCostEIP8038, AccountCreationStateCostAmsterdam
 	}
 	// cost of creating an account defined in eip-150 (see https://eips.ethereum.org/EIPS/eip-150)
-	return CreateBySelfdestructGas
+	return CreateBySelfdestructGas, 0
 }
 
 // EIP-7708 logs value transfers like ERC-20 Transfer events, emitted from the
@@ -892,16 +905,38 @@ func genericCreate(c *context, kind tosca.CallKind) error {
 		}
 	}
 
+	// The account is paid for before the init code's gas is set aside, and only
+	// if the creation starts, so the host's depth and nonce checks run here too.
+	accountCreationCost := tosca.Gas(0)
+	if c.isAtLeast(tosca.R16_Amsterdam) {
+		nonce := c.context.GetNonce(c.params.Recipient)
+		if c.params.Depth >= maxCallDepth || nonce == math.MaxUint64 {
+			c.stack.pushUndefined().Clear()
+			c.returnData = nil
+			return nil
+		}
+		if isEmpty(c.context, newContractAddress(kind, c.params.Recipient, nonce, salt, input)) {
+			accountCreationCost = AccountCreationStateCostAmsterdam
+		}
+	}
+	if err := c.useStateGas(accountCreationCost); err != nil {
+		return err
+	}
+
 	// compute and apply eip150 https://eips.ethereum.org/EIPS/eip-150
 	nestedCallGas := c.gas
 	nestedCallGas -= nestedCallGas / 64
 
+	reservoir := c.stateGas
+	c.stateGas = 0
+
 	res, err := c.context.Call(kind, tosca.CallParameters{
-		Sender: c.params.Recipient,
-		Value:  tosca.Value(value.Bytes32()),
-		Input:  input,
-		Gas:    nestedCallGas,
-		Salt:   salt,
+		Sender:   c.params.Recipient,
+		Value:    tosca.Value(value.Bytes32()),
+		Input:    input,
+		Gas:      nestedCallGas,
+		StateGas: reservoir,
+		Salt:     salt,
 	})
 
 	// Push item on the stack based on the returned error.
@@ -921,6 +956,11 @@ func genericCreate(c *context, kind tosca.CallKind) error {
 	c.gas -= nestedCallGas
 	c.gas += res.GasLeft
 	c.refund += res.GasRefund
+	c.absorbStateGas(reservoir, res.StateGasCharged)
+
+	if !res.Success || err != nil {
+		c.refundStateGas(accountCreationCost)
+	}
 	return nil
 }
 
@@ -980,7 +1020,9 @@ func opExtCodeCopy(c *context) error {
 		}
 	}
 
-	return genericDataCopy(c, c.context.GetCode(address))
+	// The code is read only once the copy is paid, so that a failing charge
+	// leaves the account out of EIP-7928's block access list.
+	return genericDataCopy(c, func() []byte { return c.context.GetCode(address) })
 }
 
 func genericCall(c *context, kind tosca.CallKind) error {
@@ -993,11 +1035,6 @@ func genericCall(c *context, kind tosca.CallKind) error {
 		value = stack.pop()
 	}
 	inOffset, inSize, retOffset, retSize := stack.pop(), stack.pop(), stack.pop(), stack.pop()
-
-	// We need to check the existence of the target account before removing
-	// the gas price for the other cost factors to make sure that the read
-	// in the state DB is always happening. This is the current EVM behavior,
-	// and not doing it would be identified by the replay tool as an error.
 	toAddr := tosca.Address(addr.Bytes20())
 
 	// Get arguments from the memory.
@@ -1018,17 +1055,6 @@ func genericCall(c *context, kind tosca.CallKind) error {
 		}
 	}
 
-	// EIP-7702 delegation designation warm/cold cost
-	if c.isAtLeast(tosca.R14_Prague) {
-		target, isDelegation := parseDelegationDesignation(c.context.GetCode(toAddr))
-		if isDelegation {
-			cost := getAccountAccessCost(c.params.Revision, c.context.AccessAccount(target))
-			if err := c.useGas(cost); err != nil {
-				return err
-			}
-		}
-	}
-
 	// for static and delegate calls, the following value checks will always be zero.
 	// Charge for transferring value to a new address
 	if !value.IsZero() {
@@ -1037,12 +1063,36 @@ func genericCall(c *context, kind tosca.CallKind) error {
 		}
 	}
 
+	// EIP-7702 delegation designation warm/cold cost. The target is read only
+	// once the costs known without reading it are paid, so that a failing
+	// charge leaves it out of EIP-7928's block access list.
+	if c.isAtLeast(tosca.R14_Prague) {
+		target, isDelegation := parseDelegationDesignation(c.context.GetCode(toAddr))
+		if isDelegation {
+			cost := getAccountAccessCost(c.params.Revision, c.context.AccessAccount(target))
+			if err := c.useGas(cost); err != nil {
+				return err
+			}
+			if c.isAtLeast(tosca.R16_Amsterdam) {
+				// EIP-7928 lists the paid-for target even if the call fails
+				// before reaching it.
+				c.context.GetCode(target)
+			}
+		}
+	}
+
 	// EIP158 states that non-zero value calls that create a new account should
 	// be charged an additional gas fee.
+	accountCreationRefund := tosca.Gas(0)
 	if kind == tosca.Call && !value.IsZero() && isEmpty(c.context, toAddr) {
-		if err := c.useGas(getCallAccountCreationCost(c.params.Revision)); err != nil {
+		cost, stateCost := getCallAccountCreationCost(c.params.Revision)
+		if err := c.useGas(cost); err != nil {
 			return err
 		}
+		if err := c.useStateGas(stateCost); err != nil {
+			return err
+		}
+		accountCreationRefund = stateCost
 	}
 
 	// The Homestead hard-fork introduced a limit on the amount of gas that can be
@@ -1069,6 +1119,7 @@ func genericCall(c *context, kind tosca.CallKind) error {
 			c.stack.pushUndefined().Clear()
 			c.returnData = nil
 			c.gas += nestedCallGas // the gas send to the nested contract is returned
+			c.refundStateGas(accountCreationRefund)
 			return nil
 		}
 	}
@@ -1081,10 +1132,14 @@ func genericCall(c *context, kind tosca.CallKind) error {
 		kind = tosca.StaticCall
 	}
 
+	reservoir := c.stateGas
+	c.stateGas = 0
+
 	// Prepare arguments, depending on call kind
 	callParams := tosca.CallParameters{
 		Input:       args,
 		Gas:         nestedCallGas,
+		StateGas:    reservoir,
 		Value:       tosca.Value(value.Bytes32()),
 		CodeAddress: toAddr,
 	}
@@ -1120,6 +1175,11 @@ func genericCall(c *context, kind tosca.CallKind) error {
 	c.gas += ret.GasLeft
 	c.refund += ret.GasRefund
 	c.returnData = ret.Output
+	c.absorbStateGas(reservoir, ret.StateGasCharged)
+
+	if err != nil || !ret.Success {
+		c.refundStateGas(accountCreationRefund)
+	}
 	return nil
 }
 
@@ -1226,4 +1286,35 @@ func isEmpty(c tosca.RunContext, addr tosca.Address) bool {
 	return c.GetNonce(addr) == 0 &&
 		c.GetBalance(addr) == (tosca.Value{}) &&
 		c.GetCodeSize(addr) == 0
+}
+
+const maxCallDepth = 1024
+
+// newContractAddress expects the sender's nonce before the creation.
+func newContractAddress(
+	kind tosca.CallKind,
+	sender tosca.Address,
+	nonce uint64,
+	salt tosca.Hash,
+	initCode []byte,
+) tosca.Address {
+	var hash tosca.Hash
+	if kind == tosca.Create2 {
+		initCodeHash := Keccak256(initCode)
+		hash = Keccak256(slices.Concat([]byte{0xff}, sender[:], salt[:], initCodeHash[:]))
+	} else {
+		hash = Keccak256(rlpEncodeAddressAndNonce(sender, nonce))
+	}
+	return tosca.Address(hash[12:])
+}
+
+func rlpEncodeAddressAndNonce(address tosca.Address, nonce uint64) []byte {
+	var nonceBytes [8]byte
+	binary.BigEndian.PutUint64(nonceBytes[:], nonce)
+	encodedNonce := bytes.TrimLeft(nonceBytes[:], "\x00")
+	if len(encodedNonce) != 1 || encodedNonce[0] >= 0x80 {
+		encodedNonce = slices.Concat([]byte{0x80 + byte(len(encodedNonce))}, encodedNonce)
+	}
+	payload := slices.Concat([]byte{0x80 + byte(len(address))}, address[:], encodedNonce)
+	return slices.Concat([]byte{0xc0 + byte(len(payload))}, payload)
 }

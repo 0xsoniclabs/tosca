@@ -249,6 +249,38 @@ func TestGas_getRefundForSstore_exhaustive(t *testing.T) {
 	}
 }
 
+func TestGas_getStateCostsForSstore(t *testing.T) {
+	charges := map[tosca.StorageStatus]tosca.Gas{
+		tosca.StorageAdded: StorageCreationStateCostAmsterdam,
+	}
+	refunds := map[tosca.StorageStatus]tosca.Gas{
+		tosca.StorageAddedDeleted: StorageCreationStateCostAmsterdam,
+	}
+
+	for _, revision := range tosca.GetAllKnownRevisions() {
+		for _, status := range tosca.GetAllStorageStatuses() {
+			wantCharge, wantRefund := charges[status], refunds[status]
+			if revision < tosca.R16_Amsterdam {
+				wantCharge, wantRefund = 0, 0
+			}
+
+			charge, refund := getStateCostsForSstore(revision, status)
+			if charge != wantCharge {
+				t.Errorf(
+					"unexpected state gas charge for (%v,%v), wanted %d, got %d",
+					revision, status, wantCharge, charge,
+				)
+			}
+			if refund != wantRefund {
+				t.Errorf(
+					"unexpected state gas refund for (%v,%v), wanted %d, got %d",
+					revision, status, wantRefund, refund,
+				)
+			}
+		}
+	}
+}
+
 // getStorageStateExamples returns a map enumerating all possible storage state
 // and mapping them to a tipple if original, current and new values of a storage
 // slot that constitutes the associated storage state.

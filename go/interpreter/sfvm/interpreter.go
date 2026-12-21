@@ -47,6 +47,11 @@ type context struct {
 	stack  *stack
 	memory *Memory
 
+	// State gas
+	stateGas        tosca.Gas // < what is left of the reservoir
+	chargedStateGas tosca.Gas // < the net charge so far
+	spilledStateGas tosca.Gas // < the part of the charge borrowed from regular gas
+
 	// Intermediate data
 	returnData []byte // < the result of the last nested contract call
 
@@ -64,6 +69,50 @@ func (c *context) useGas(amount tosca.Gas) error {
 	}
 	c.gas -= amount
 	return nil
+}
+
+// useStateGas takes amount from the reservoir and borrows what it lacks from
+// regular gas.
+func (c *context) useStateGas(amount tosca.Gas) error {
+	if amount < 0 {
+		return errOutOfGas
+	}
+	if amount > c.stateGas {
+		spillover := amount - c.stateGas
+		if err := c.useGas(spillover); err != nil {
+			return err
+		}
+		c.spilledStateGas += spillover
+		c.stateGas = 0
+	} else {
+		c.stateGas -= amount
+	}
+	c.chargedStateGas += amount
+	return nil
+}
+
+// refundStateGas repays borrowed gas first and refills the reservoir with the
+// rest.
+func (c *context) refundStateGas(amount tosca.Gas) {
+	repaid := min(amount, c.spilledStateGas)
+	c.gas += repaid
+	c.spilledStateGas -= repaid
+	c.stateGas += amount - repaid
+	c.chargedStateGas -= amount
+}
+
+// absorbStateGas takes back the reservoir handed whole to a nested call and its
+// net charge. A reservoir grown by the call's refunds repays borrowed gas first.
+func (c *context) absorbStateGas(reservoir tosca.Gas, charged tosca.Gas) {
+	fromReservoir, fromGas := tosca.SplitStateGasCharge(reservoir, charged)
+	c.stateGas = reservoir - fromReservoir
+	c.chargedStateGas += charged
+	c.spilledStateGas += fromGas
+
+	repaid := min(c.stateGas, c.spilledStateGas)
+	c.gas += repaid
+	c.stateGas -= repaid
+	c.spilledStateGas -= repaid
 }
 
 // isAtLeast returns true if the interpreter is is running at least at the given
@@ -91,6 +140,7 @@ func run(
 		params:       params,
 		context:      params.Context,
 		gas:          params.Gas,
+		stateGas:     params.StateGas,
 		stack:        NewStack(),
 		memory:       NewMemory(),
 		code:         params.Code,
@@ -108,24 +158,29 @@ func generateResult(status status, ctxt *context) (tosca.Result, error) {
 	switch status {
 	case statusStopped, statusSelfDestructed:
 		return tosca.Result{
-			Success:   true,
-			GasLeft:   ctxt.gas,
-			GasRefund: ctxt.refund,
+			Success:         true,
+			GasLeft:         ctxt.gas,
+			GasRefund:       ctxt.refund,
+			StateGasCharged: ctxt.chargedStateGas,
 		}, nil
 	case statusReturned:
 		return tosca.Result{
-			Success:   true,
-			Output:    ctxt.returnData,
-			GasLeft:   ctxt.gas,
-			GasRefund: ctxt.refund,
+			Success:         true,
+			Output:          ctxt.returnData,
+			GasLeft:         ctxt.gas,
+			GasRefund:       ctxt.refund,
+			StateGasCharged: ctxt.chargedStateGas,
 		}, nil
 	case statusReverted:
+		// All state gas charged is handed back: the borrowed part as regular gas,
+		// the rest by reporting no charge.
 		return tosca.Result{
 			Success: false,
 			Output:  ctxt.returnData,
-			GasLeft: ctxt.gas,
+			GasLeft: ctxt.gas + ctxt.spilledStateGas,
 		}, nil
 	case statusFailed:
+		// The reservoir is kept, but borrowed gas is lost with the regular gas.
 		return tosca.Result{
 			Success: false,
 		}, nil
@@ -261,7 +316,7 @@ func steps(c *context, oneStepOnly bool) (status, error) {
 		case vm.CALLDATASIZE:
 			opCallDatasize(c)
 		case vm.CALLDATACOPY:
-			err = genericDataCopy(c, c.params.Input)
+			err = genericDataCopy(c, func() []byte { return c.params.Input })
 		case vm.MLOAD:
 			err = opMload(c)
 		case vm.MSTORE:
@@ -415,7 +470,7 @@ func steps(c *context, oneStepOnly bool) (status, error) {
 		case vm.CODESIZE:
 			opCodeSize(c)
 		case vm.CODECOPY:
-			err = genericDataCopy(c, c.params.Code)
+			err = genericDataCopy(c, func() []byte { return c.params.Code })
 		case vm.EXTCODESIZE:
 			err = opExtcodesize(c)
 		case vm.EXTCODEHASH:

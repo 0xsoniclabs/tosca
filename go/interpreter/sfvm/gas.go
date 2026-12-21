@@ -42,6 +42,11 @@ const (
 	StorageClearRefundEIP8038    tosca.Gas = 11616
 	CreateAccessCostEIP8038      tosca.Gas = 12000
 
+	// EIP-8037, charged in the state dimension
+	CostPerStateByteAmsterdam         tosca.Gas = 1530
+	AccountCreationStateCostAmsterdam tosca.Gas = 120 * CostPerStateByteAmsterdam
+	StorageCreationStateCostAmsterdam tosca.Gas = 64 * CostPerStateByteAmsterdam
+
 	UNKNOWN_GAS_PRICE = 999999
 )
 
@@ -88,12 +93,12 @@ func getCallValueTransferCost(revision tosca.Revision) tosca.Gas {
 	return CallValueTransferGas
 }
 
-func getCallAccountCreationCost(revision tosca.Revision) tosca.Gas {
+func getCallAccountCreationCost(revision tosca.Revision) (gas tosca.Gas, stateGas tosca.Gas) {
 	if revision >= tosca.R16_Amsterdam {
 		// The write to the account is part of getCallValueTransferCost.
-		return 0
+		return 0, AccountCreationStateCostAmsterdam
 	}
-	return CallNewAccountGas
+	return CallNewAccountGas, 0
 }
 
 const (
@@ -389,6 +394,22 @@ func getDynamicCostsForSstore(
 		}
 		return 800
 	}
+}
+
+func getStateCostsForSstore(
+	revision tosca.Revision,
+	storageStatus tosca.StorageStatus,
+) (charge tosca.Gas, refund tosca.Gas) {
+	if revision < tosca.R16_Amsterdam {
+		return 0, 0
+	}
+	switch storageStatus {
+	case tosca.StorageAdded:
+		return StorageCreationStateCostAmsterdam, 0
+	case tosca.StorageAddedDeleted:
+		return 0, StorageCreationStateCostAmsterdam
+	}
+	return 0, 0
 }
 
 func getRefundForSstore(
