@@ -703,6 +703,28 @@ func TestBlobBaseFee_ReturnsErrorWhenCalledWithUnsupportedRevision(t *testing.T)
 	}
 }
 
+func TestSlotNum_PushesTheSlotOfTheBlock(t *testing.T) {
+	ctxt := getEmptyContext()
+	ctxt.params.Revision = tosca.R16_Amsterdam
+	ctxt.params.SlotNumber = 42
+
+	if err := opSlotNum(&ctxt); err != nil {
+		t.Fatalf("execution failed: %v", err)
+	}
+	if want, got := uint64(42), ctxt.stack.peek().Uint64(); want != got {
+		t.Errorf("unexpected slot number, wanted %d, got %d", want, got)
+	}
+}
+
+func TestSlotNum_IsNotAvailableBeforeAmsterdam(t *testing.T) {
+	ctxt := getEmptyContext()
+	ctxt.params.Revision = tosca.R15_Osaka
+
+	if want, got := errInvalidRevision, opSlotNum(&ctxt); want != got {
+		t.Errorf("unexpected error, wanted %v, got %v", want, got)
+	}
+}
+
 func TestCreateShanghaiInitCodeSize(t *testing.T) {
 	maxInitCodeSize := uint64(49152)
 	tests := map[string]struct {

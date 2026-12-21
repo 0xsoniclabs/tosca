@@ -47,7 +47,7 @@ func TestComputeStackUsage_MatchesTheYellowPaperForEveryOpCode(t *testing.T) {
 	require := require.New(t)
 	// Stack items removed (δ) and added (α) per opcode, Yellow Paper Appendix H
 	// plus the EIPs introducing PUSH0, TLOAD, TSTORE, MCOPY, BLOBHASH,
-	// BLOBBASEFEE and CLZ.
+	// BLOBBASEFEE, CLZ and SLOTNUM.
 	type popsPushes struct{ pops, pushes int }
 	spec := map[vm.OpCode]popsPushes{
 		vm.STOP: {0, 0}, vm.ADD: {2, 1}, vm.MUL: {2, 1}, vm.SUB: {2, 1}, vm.DIV: {2, 1},
@@ -64,7 +64,7 @@ func TestComputeStackUsage_MatchesTheYellowPaperForEveryOpCode(t *testing.T) {
 		vm.RETURNDATACOPY: {3, 0}, vm.EXTCODEHASH: {1, 1},
 		vm.BLOCKHASH: {1, 1}, vm.COINBASE: {0, 1}, vm.TIMESTAMP: {0, 1}, vm.NUMBER: {0, 1},
 		vm.PREVRANDAO: {0, 1}, vm.GASLIMIT: {0, 1}, vm.CHAINID: {0, 1}, vm.SELFBALANCE: {0, 1},
-		vm.BASEFEE: {0, 1}, vm.BLOBHASH: {1, 1}, vm.BLOBBASEFEE: {0, 1},
+		vm.BASEFEE: {0, 1}, vm.BLOBHASH: {1, 1}, vm.BLOBBASEFEE: {0, 1}, vm.SLOTNUM: {0, 1},
 		vm.POP: {1, 0}, vm.MLOAD: {1, 1}, vm.MSTORE: {2, 0}, vm.MSTORE8: {2, 0}, vm.SLOAD: {1, 1},
 		vm.SSTORE: {2, 0}, vm.JUMP: {1, 0}, vm.JUMPI: {2, 0}, vm.PC: {0, 1}, vm.MSIZE: {0, 1},
 		vm.GAS: {0, 1}, vm.JUMPDEST: {0, 0}, vm.TLOAD: {1, 1}, vm.TSTORE: {2, 0}, vm.MCOPY: {3, 0},

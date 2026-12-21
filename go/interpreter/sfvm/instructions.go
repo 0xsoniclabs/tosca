@@ -555,6 +555,14 @@ func opNumber(c *context) {
 	c.stack.pushUndefined().SetUint64(uint64(number))
 }
 
+func opSlotNum(c *context) error {
+	if !c.isAtLeast(tosca.R16_Amsterdam) {
+		return errInvalidRevision
+	}
+	c.stack.pushUndefined().SetUint64(c.params.SlotNumber)
+	return nil
+}
+
 func opCoinbase(c *context) {
 	coinbase := c.params.Coinbase
 	c.stack.pushUndefined().SetBytes20(coinbase[:])

@@ -87,6 +87,7 @@ func TestContext_isAtLeast_RespectsOrderOfRevisions(t *testing.T) {
 		tosca.R13_Cancun,
 		tosca.R14_Prague,
 		tosca.R15_Osaka,
+		tosca.R16_Amsterdam,
 	}
 
 	for _, is := range revisions {
@@ -696,7 +697,7 @@ func isExecutable(op vm.OpCode) bool {
 		return false
 	}
 	// Not implemented yet.
-	if slices.Contains([]vm.OpCode{vm.DUPN, vm.SWAPN, vm.EXCHANGE, vm.SLOTNUM}, op) {
+	if slices.Contains([]vm.OpCode{vm.DUPN, vm.SWAPN, vm.EXCHANGE}, op) {
 		return false
 	}
 	return !_isUndefinedOpCodeRegex.MatchString(op.String())
@@ -798,6 +799,8 @@ var _introducedIn = newOpCodePropertyMap(func(op vm.OpCode) tosca.Revision {
 		return tosca.R13_Cancun
 	case vm.CLZ:
 		return tosca.R15_Osaka
+	case vm.SLOTNUM:
+		return tosca.R16_Amsterdam
 	}
 	return tosca.R07_Istanbul
 })

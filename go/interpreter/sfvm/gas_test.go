@@ -21,9 +21,9 @@ import (
 
 func TestGas_getStaticGasPrices_MatchesTheSpecificationForEveryOpCodeAndRevision(t *testing.T) {
 	// Static gas prices as of Istanbul, taken from the Yellow Paper (Appendix G)
-	// and EIP-150, EIP-1884, EIP-2200, EIP-3198, EIP-3855, EIP-4844, EIP-5656 and
-	// EIP-7939. Opcodes introduced after Istanbul are listed with the price they
-	// have from their introduction on; the table is not revision gated.
+	// and EIP-150, EIP-1884, EIP-2200, EIP-3198, EIP-3855, EIP-4844, EIP-5656,
+	// EIP-7843 and EIP-7939. Opcodes introduced after Istanbul are listed with the
+	// price they have from their introduction on; the table is not revision gated.
 	istanbul := map[vm.OpCode]tosca.Gas{
 		vm.STOP: 0, vm.ADD: 3, vm.MUL: 5, vm.SUB: 3, vm.DIV: 5, vm.SDIV: 5, vm.MOD: 5, vm.SMOD: 5,
 		vm.ADDMOD: 8, vm.MULMOD: 8, vm.EXP: 10, vm.SIGNEXTEND: 5,
@@ -35,7 +35,7 @@ func TestGas_getStaticGasPrices_MatchesTheSpecificationForEveryOpCodeAndRevision
 		vm.GASPRICE: 2, vm.EXTCODESIZE: 700, vm.EXTCODECOPY: 700, vm.RETURNDATASIZE: 2,
 		vm.RETURNDATACOPY: 3, vm.EXTCODEHASH: 700,
 		vm.BLOCKHASH: 20, vm.COINBASE: 2, vm.TIMESTAMP: 2, vm.NUMBER: 2, vm.PREVRANDAO: 2,
-		vm.GASLIMIT: 2, vm.CHAINID: 2, vm.SELFBALANCE: 5, vm.BASEFEE: 2, vm.BLOBHASH: 3, vm.BLOBBASEFEE: 2,
+		vm.GASLIMIT: 2, vm.CHAINID: 2, vm.SELFBALANCE: 5, vm.BASEFEE: 2, vm.BLOBHASH: 3, vm.BLOBBASEFEE: 2, vm.SLOTNUM: 2,
 		vm.POP: 2, vm.MLOAD: 3, vm.MSTORE: 3, vm.MSTORE8: 3, vm.SLOAD: 800, vm.SSTORE: 0,
 		vm.JUMP: 8, vm.JUMPI: 10, vm.PC: 2, vm.MSIZE: 2, vm.GAS: 2, vm.JUMPDEST: 1,
 		vm.TLOAD: 100, vm.TSTORE: 100, vm.MCOPY: 3, vm.PUSH0: 2,

@@ -192,6 +192,8 @@ func getStaticGasPriceInternal(op vm.OpCode) tosca.Gas {
 		return 3
 	case vm.BLOBBASEFEE:
 		return 2
+	case vm.SLOTNUM:
+		return 2
 	case vm.MLOAD:
 		return 3
 	case vm.MSTORE:

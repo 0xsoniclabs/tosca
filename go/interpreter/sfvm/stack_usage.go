@@ -53,7 +53,7 @@ func computeStackUsage(op vm.OpCode) stackUsage {
 	case vm.PUSH0, vm.MSIZE, vm.ADDRESS, vm.ORIGIN, vm.CALLER, vm.CALLVALUE, vm.CALLDATASIZE,
 		vm.CODESIZE, vm.GASPRICE, vm.COINBASE, vm.TIMESTAMP, vm.NUMBER,
 		vm.PREVRANDAO, vm.GASLIMIT, vm.PC, vm.GAS, vm.RETURNDATASIZE,
-		vm.SELFBALANCE, vm.CHAINID, vm.BASEFEE, vm.BLOBBASEFEE:
+		vm.SELFBALANCE, vm.CHAINID, vm.BASEFEE, vm.BLOBBASEFEE, vm.SLOTNUM:
 		return makeUsage(0, 1)
 	case vm.POP, vm.JUMP, vm.SELFDESTRUCT:
 		return makeUsage(1, 0)
