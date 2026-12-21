@@ -647,9 +647,10 @@ func opSelfdestruct(c *context) (status, error) {
 		}
 	}
 
+	balance := c.context.GetBalance(c.params.Recipient)
 	cost += selfDestructNewAccountCost(
 		isEmpty(c.context, beneficiary),
-		c.context.GetBalance(c.params.Recipient),
+		balance,
 	)
 	// even death is not for free
 	if err := c.useGas(cost); err != nil {
@@ -658,6 +659,11 @@ func opSelfdestruct(c *context) (status, error) {
 
 	destructed := c.context.SelfDestruct(c.params.Recipient, beneficiary)
 	c.refund += selfDestructRefund(destructed, c.params.Revision)
+
+	// A self-destruct to self moves no balance, so it logs no transfer.
+	if c.isAtLeast(tosca.R16_Amsterdam) && balance != (tosca.Value{}) && beneficiary != c.params.Recipient {
+		emitTransferLog(c, c.params.Recipient, beneficiary, balance)
+	}
 	return statusSelfDestructed, nil
 }
 
@@ -669,6 +675,34 @@ func selfDestructNewAccountCost(beneficiaryEmpty bool, balance tosca.Value) tosc
 		return 25_000
 	}
 	return 0
+}
+
+// EIP-7708 logs value transfers like ERC-20 Transfer events, emitted from the
+// system address that the protocol reserves for its own operations.
+var (
+	transferLogEvent = Keccak256([]byte("Transfer(address,address,uint256)"))
+	systemAddress    = tosca.Address{
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
+	}
+)
+
+func emitTransferLog(c *context, from tosca.Address, to tosca.Address, amount tosca.Value) {
+	c.context.EmitLog(tosca.Log{
+		Address: systemAddress,
+		Topics: []tosca.Hash{
+			transferLogEvent,
+			addressToHash(from),
+			addressToHash(to),
+		},
+		Data: amount[:],
+	})
+}
+
+func addressToHash(address tosca.Address) tosca.Hash {
+	var res tosca.Hash
+	copy(res[len(res)-len(address):], address[:])
+	return res
 }
 
 func selfDestructRefund(destructed bool, revision tosca.Revision) tosca.Gas {
