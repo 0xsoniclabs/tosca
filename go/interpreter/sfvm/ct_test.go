@@ -128,6 +128,41 @@ func TestCtAdapter_FillsReturnDataOnResultingState(t *testing.T) {
 	}
 }
 
+func TestCtAdapter_CarriesTheStateGasDimension(t *testing.T) {
+	// The CT keeps the reservoir signed, a negative value being the gas
+	// borrowed for state gas charges.
+	const charge = StorageCreationStateCostAmsterdam
+	reservoirs := map[string]tosca.Gas{
+		"reservoir covers part of the charge": charge / 2,
+		"gas borrowed before":                 -100,
+	}
+
+	for name, reservoir := range reservoirs {
+		t.Run(name, func(t *testing.T) {
+			s := st.NewState(st.NewCode([]byte{
+				byte(vm.PUSH1), 1,
+				byte(vm.PUSH1), 0,
+				byte(vm.SSTORE),
+			}))
+			s.Revision = tosca.R16_Amsterdam
+			s.Gas = 1_000_000
+			s.StateGas = reservoir
+			s.StateGasCharged = 100
+			c := NewConformanceTestingTarget()
+			s2, err := c.StepN(s, 3)
+			if err != nil {
+				t.Fatalf("unexpected conversion error: %v", err)
+			}
+			if want, got := reservoir-charge, s2.StateGas; want != got {
+				t.Errorf("unexpected reservoir, wanted %d, got %d", want, got)
+			}
+			if want, got := 100+charge, s2.StateGasCharged; want != got {
+				t.Errorf("unexpected state gas charged, wanted %d, got %d", want, got)
+			}
+		})
+	}
+}
+
 ////////////////////////////////////////////////////////////
 // ct -> sfvm
 
