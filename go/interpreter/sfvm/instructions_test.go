@@ -266,6 +266,110 @@ func TestInstructions_SwapXExchangesStackValuesCorrectly(t *testing.T) {
 	}
 }
 
+func TestImmediateStackOps_AddressTheStackPositionEncodedInTheirOperand(t *testing.T) {
+	tests := map[string]struct {
+		op      vm.OpCode
+		operand byte
+		want    []uint64 // < the expected stack content from the top down
+	}{
+		"dupn duplicates the addressed position": {
+			// The operand 0x80 addresses a depth of 17.
+			op: vm.DUPN, operand: 0x80,
+			want: []uint64{0, 17, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18},
+		},
+		"swapn swaps the top with the addressed position": {
+			// The operand 0x80 addresses the 18th element.
+			op: vm.SWAPN, operand: 0x80,
+			want: []uint64{0, 18, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 1},
+		},
+		"exchange swaps the two addressed positions": {
+			// The operand 0x8e addresses the positions 2 and 3 from the top.
+			op: vm.EXCHANGE, operand: 0x8e,
+			want: []uint64{0, 1, 3, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			ctxt := getEmptyContext()
+			ctxt.params.Revision = tosca.R16_Amsterdam
+			// Executing the operand as DUP1 or DUP15, or skipping the PUSH0,
+			// would alter the stack.
+			ctxt.code = tosca.Code{byte(test.op), test.operand, byte(vm.PUSH0)}
+			for i := 18; i >= 1; i-- {
+				ctxt.stack.push(uint256.NewInt(uint64(i)))
+			}
+
+			if _, err := steps(&ctxt, false); err != nil {
+				t.Fatalf("execution failed: %v", err)
+			}
+
+			got := make([]uint64, ctxt.stack.len())
+			for i := range got {
+				got[i] = ctxt.stack.peekN(i).Uint64()
+			}
+			if !slices.Equal(test.want, got) {
+				t.Errorf("unexpected stack, wanted %v, got %v", test.want, got)
+			}
+		})
+	}
+}
+
+func TestImmediateStackOps_MissingOperandReadsAsZero(t *testing.T) {
+	ctxt := getEmptyContext()
+	ctxt.params.Revision = tosca.R16_Amsterdam
+	ctxt.code = tosca.Code{byte(vm.DUPN)}
+	ctxt.stack.stackPointer = minStackSizeForImmediate(vm.DUPN, 0)
+
+	if err := opDupN(&ctxt); err != nil {
+		t.Fatalf("execution failed: %v", err)
+	}
+	if want, got := int32(1), ctxt.pc; want != got {
+		t.Errorf("unexpected program counter, wanted %d, got %d", want, got)
+	}
+}
+
+func TestImmediateStackOps_FailForInadmissibleOperandsAndShallowStacks(t *testing.T) {
+	ops := map[vm.OpCode]func(*context) error{
+		vm.DUPN:     opDupN,
+		vm.SWAPN:    opSwapN,
+		vm.EXCHANGE: opExchange,
+	}
+
+	for op, run := range ops {
+		t.Run(op.String(), func(t *testing.T) {
+			tooShallow := minStackSizeForImmediate(op, 0) - 1
+			tests := map[string]struct {
+				revision  tosca.Revision
+				operand   byte
+				stackSize int
+				wantErr   error
+			}{
+				"before amsterdam": {tosca.R15_Osaka, 0, 1024, errInvalidRevision},
+				// 127 is invalid for DUPN, SWAPN and EXCHANGE alike.
+				"inadmissible operand": {tosca.R16_Amsterdam, 127, 1024, errInvalidOpCode},
+				"stack too shallow":    {tosca.R16_Amsterdam, 0, tooShallow, errStackUnderflow},
+			}
+
+			for name, test := range tests {
+				t.Run(name, func(t *testing.T) {
+					ctxt := getEmptyContext()
+					ctxt.params.Revision = test.revision
+					ctxt.code = tosca.Code{byte(op), test.operand}
+					ctxt.stack.stackPointer = test.stackSize
+
+					if want, got := test.wantErr, run(&ctxt); want != got {
+						t.Errorf("unexpected error, wanted %v, got %v", want, got)
+					}
+					if want, got := int32(0), ctxt.pc; want != got {
+						t.Errorf("a failing instruction must not consume its operand")
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestInstructions_CallDataOperationsReadParameterInput(t *testing.T) {
 	data := tosca.Data{
 		0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,

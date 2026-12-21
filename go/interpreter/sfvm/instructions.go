@@ -15,6 +15,7 @@ import (
 	"math"
 
 	"github.com/0xsoniclabs/tosca/go/tosca"
+	"github.com/0xsoniclabs/tosca/go/tosca/vm"
 	"github.com/holiman/uint256"
 )
 
@@ -125,6 +126,52 @@ func opDup(c *context, pos int) {
 
 func opSwap(c *context, pos int) {
 	c.stack.swap(pos)
+}
+
+func immediateOperand(c *context, op vm.OpCode) (byte, error) {
+	if !c.isAtLeast(tosca.R16_Amsterdam) {
+		return 0, errInvalidRevision
+	}
+	// A missing operand reads as zero, following the convention of PUSHn.
+	operand := byte(0)
+	if int(c.pc)+1 < len(c.code) {
+		operand = c.code[c.pc+1]
+	}
+	if !isValidImmediateOperand(op, operand) {
+		return 0, errInvalidOpCode
+	}
+	if c.stack.len() < minStackSizeForImmediate(op, operand) {
+		return 0, errStackUnderflow
+	}
+	c.pc++
+	return operand, nil
+}
+
+func opDupN(c *context) error {
+	operand, err := immediateOperand(c, vm.DUPN)
+	if err != nil {
+		return err
+	}
+	c.stack.dup(decodeSingleImmediate(operand) - 1)
+	return nil
+}
+
+func opSwapN(c *context) error {
+	operand, err := immediateOperand(c, vm.SWAPN)
+	if err != nil {
+		return err
+	}
+	c.stack.swap(decodeSingleImmediate(operand))
+	return nil
+}
+
+func opExchange(c *context) error {
+	operand, err := immediateOperand(c, vm.EXCHANGE)
+	if err != nil {
+		return err
+	}
+	c.stack.exchange(decodePairImmediate(operand))
+	return nil
 }
 
 func opMstore(c *context) error {

@@ -78,6 +78,13 @@ func computeStackUsage(op vm.OpCode) stackUsage {
 		return makeUsage(6, 1)
 	case vm.CALL, vm.CALLCODE:
 		return makeUsage(7, 1)
+
+	// The depth these address depends on their operand. Listed are the bounds all
+	// operands share; the rest is checked on execution.
+	case vm.DUPN:
+		return makeUsage(1, 2)
+	case vm.SWAPN, vm.EXCHANGE:
+		return makeUsage(2, 2)
 	}
 
 	return stackUsage{}

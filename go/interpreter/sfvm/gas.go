@@ -126,6 +126,12 @@ func getStaticGasPriceInternal(op vm.OpCode) tosca.Gas {
 		return 2
 	case vm.PUSH0:
 		return 2
+	case vm.DUPN:
+		return 3
+	case vm.SWAPN:
+		return 3
+	case vm.EXCHANGE:
+		return 3
 	case vm.ADD:
 		return 3
 	case vm.SUB:
