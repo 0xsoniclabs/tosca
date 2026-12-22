@@ -209,8 +209,20 @@ const fn gen_jumptable<const STEPPABLE: bool>() -> [OpFn<STEPPABLE>; 256] {
             ) => Interpreter::skip_no_ops,
             _ => Interpreter::jumptable_placeholder,
         },
-        Interpreter::jumptable_placeholder,
-        Interpreter::jumptable_placeholder,
+        std::cfg_select! {
+            any(
+                feature = "switch-conversion-dispatch",
+                feature = "fn-ptr-conversion-dispatch"
+            ) => Interpreter::push_jump,
+            _ => Interpreter::jumptable_placeholder,
+        },
+        std::cfg_select! {
+            any(
+                feature = "switch-conversion-dispatch",
+                feature = "fn-ptr-conversion-dispatch"
+            ) => Interpreter::push_jump_i,
+            _ => Interpreter::jumptable_placeholder,
+        },
         Interpreter::jumptable_placeholder,
         Interpreter::jumptable_placeholder,
         Interpreter::jumptable_placeholder,
@@ -1851,6 +1863,62 @@ impl<'i, const STEPPABLE: bool> Interpreter<'i, STEPPABLE> {
         next!(interpreter, pc, gas_left, stack)
     }
 
+    /// A PUSH of a jump destination right in front of a JUMP. Without stepping it also runs the
+    /// JUMP and the JUMPDEST and leaves the stack as it is.
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
+    #[cfg_attr(feature = "tail-call", preserve_none)]
+    fn push_jump<'a>(
+        interpreter: &mut Interpreter<'a, STEPPABLE>,
+        mut pc: Pc<'a, STEPPABLE>,
+        mut gas_left: Gas,
+        mut stack: Stack<'a>,
+    ) -> OpFnResult<'a, STEPPABLE> {
+        gas_left.consume(3)?;
+        if STEPPABLE {
+            stack.push(pc.get_push_data())?;
+        } else {
+            stack.check_overflow(1)?;
+            gas_left.consume(8 + 1)?;
+            interpreter.code.push_jump(&mut pc)?;
+        }
+        pc.next();
+        next!(interpreter, pc, gas_left, stack)
+    }
+
+    /// A PUSH of a jump destination right in front of a JUMPI. Without stepping it also runs the
+    /// JUMPI, and the JUMPDEST if it jumps, and pops only the condition.
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
+    #[cfg_attr(feature = "tail-call", preserve_none)]
+    fn push_jump_i<'a>(
+        interpreter: &mut Interpreter<'a, STEPPABLE>,
+        mut pc: Pc<'a, STEPPABLE>,
+        mut gas_left: Gas,
+        mut stack: Stack<'a>,
+    ) -> OpFnResult<'a, STEPPABLE> {
+        gas_left.consume(3)?;
+        if STEPPABLE {
+            stack.push(pc.get_push_data())?;
+        } else {
+            stack.check_overflow(1)?;
+            gas_left.consume(10)?;
+            let [cond] = stack.pop()?;
+            if cond == u256::ZERO {
+                pc.next();
+            } else {
+                interpreter.code.push_jump(&mut pc)?;
+                gas_left.consume(1)?;
+            }
+        }
+        pc.next();
+        next!(interpreter, pc, gas_left, stack)
+    }
+
     #[cfg_attr(feature = "tail-call", preserve_none)]
     fn pc<'a>(
         interpreter: &mut Interpreter<'a, STEPPABLE>,
@@ -2961,6 +3029,119 @@ mod tests {
         ));
         assert_eq!(pc.code_offset(), expected_code_offset);
         assert_eq!(gas_left.as_u64(), expected_gas_left);
+    }
+
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
+    #[rstest]
+    #[case::jump(vec![Opcode::Push1 as u8, 3, Opcode::Jump as u8, Opcode::JumpDest as u8], 20, StatusCode::EVMC_SUCCESS, 8)]
+    #[case::jump_out_of_gas(vec![Opcode::Push1 as u8, 3, Opcode::Jump as u8, Opcode::JumpDest as u8], 11, StatusCode::EVMC_OUT_OF_GAS, 0)]
+    #[case::jump_full_stack_with_gas_for_the_push_only(
+        [[Opcode::Push1 as u8, 0].repeat(1024), vec![Opcode::Push2 as u8, 0x08, 0x04, Opcode::Jump as u8, Opcode::JumpDest as u8]]
+            .concat(),
+        3 * 1024 + 3,
+        StatusCode::EVMC_STACK_OVERFLOW,
+        0
+    )]
+    #[case::jump_i_taken(
+        vec![Opcode::Push1 as u8, 1, Opcode::Push1 as u8, 6, Opcode::JumpI as u8, Opcode::Invalid as u8, Opcode::JumpDest as u8],
+        20,
+        StatusCode::EVMC_SUCCESS,
+        3
+    )]
+    #[case::jump_i_not_taken(
+        vec![Opcode::Push1 as u8, 0, Opcode::Push1 as u8, 6, Opcode::JumpI as u8, Opcode::Stop as u8, Opcode::JumpDest as u8],
+        20,
+        StatusCode::EVMC_SUCCESS,
+        4
+    )]
+    #[case::jump_i_without_condition(
+        vec![Opcode::Push1 as u8, 3, Opcode::JumpI as u8, Opcode::JumpDest as u8],
+        20,
+        StatusCode::EVMC_STACK_UNDERFLOW,
+        0
+    )]
+    #[case::jump_i_full_stack_with_gas_for_the_push_only(
+        [[Opcode::Push1 as u8, 1].repeat(1024), vec![Opcode::Push2 as u8, 0x08, 0x04, Opcode::JumpI as u8, Opcode::JumpDest as u8]]
+            .concat(),
+        3 * 1024 + 3,
+        StatusCode::EVMC_STACK_OVERFLOW,
+        0
+    )]
+    fn push_jump_runs_the_jump_without_the_stack_unless_steppable(
+        #[case] code: Vec<u8>,
+        #[case] gas: i64,
+        #[case] expected_status: StatusCode,
+        #[case] expected_gas_left: i64,
+    ) {
+        let code_analysis_cache = CodeAnalysisCache::default();
+        let hash_cache = HashCache::default();
+        let mut context = MockExecutionContextTrait::new();
+        let message = MockExecutionMessage {
+            gas,
+            ..Default::default()
+        };
+        let message = message.into();
+        let analysis = CodeAnalysis::new(&code, None, &code_analysis_cache);
+        let (mut stack_buffer, mut memory) = (Stack::new_buffer(), Memory::new());
+        let interpreter = Interpreter::new(
+            Revision::EVMC_ISTANBUL,
+            &message,
+            &mut context,
+            &code,
+            &analysis,
+            &mut stack_buffer,
+            &mut memory,
+            &hash_cache,
+        )
+        .unwrap();
+        let result: ExecutionResult = interpreter.run(&mut NoOpObserver());
+        assert_eq!(result.status_code(), expected_status);
+        assert_eq!(result.gas_left(), expected_gas_left);
+    }
+
+    #[cfg(any(
+        feature = "switch-conversion-dispatch",
+        feature = "fn-ptr-conversion-dispatch"
+    ))]
+    #[rstest]
+    #[case::jump(Opcode::Jump)]
+    #[case::jump_i(Opcode::JumpI)]
+    fn push_jump_pushes_the_jump_dest_when_steppable(#[case] jump: Opcode) {
+        let code_analysis_cache = CodeAnalysisCache::default();
+        let hash_cache = HashCache::default();
+        let mut context = MockExecutionContextTrait::new();
+        let message = MockExecutionMessage::default().into();
+        let code = [Opcode::Push1 as u8, 3, jump as u8, Opcode::JumpDest as u8];
+        let analysis = CodeAnalysis::new(&code, None, &code_analysis_cache);
+        let (mut stack_buffer, mut memory) = (Stack::new_buffer(), Memory::new());
+        let interpreter = Interpreter::new_steppable(
+            Revision::EVMC_ISTANBUL,
+            &message,
+            &mut context,
+            &code,
+            0,
+            0,
+            &[],
+            &[],
+            &[],
+            Some(1),
+            &analysis,
+            &mut stack_buffer,
+            &mut memory,
+            &hash_cache,
+        )
+        .unwrap();
+        let result: StepResult = interpreter.run(&mut NoOpObserver());
+        assert_eq!(result.step_status_code, StepStatusCode::EVMC_STEP_RUNNING);
+        assert_eq!(result.pc, 2);
+        assert_eq!(result.stack.as_slice(), [u256::from(3u8).into()]);
+        assert_eq!(
+            result.gas_left,
+            MockExecutionMessage::DEFAULT_INIT_GAS.cast_signed() - 3
+        );
     }
 
     #[test]

@@ -24,7 +24,8 @@ pub struct OpFnData<const STEPPABLE: bool> {
     /// The opcode, which the loop matches on.
     #[cfg(feature = "switch-conversion-dispatch")]
     op: u8,
-    /// The push data, or for a skip-no-ops entry the distance to the jump destination.
+    /// For a push opcode the push data, for a skip-no-ops entry the distance to the jump
+    /// destination, or for a push-jump its jump destination.
     data: u256,
     /// The code offset of the instruction, or for padding that of the jump destination behind it.
     code_offset: u64,
@@ -200,6 +201,14 @@ mod tests {
         CodeByteType::Opcode
     )]
     #[case::no_op(OpFnData::func(Opcode::NoOp as u8, u256::ZERO, 0), CodeByteType::Opcode)]
+    #[case::push_jump(
+        OpFnData::func(Opcode::PushJump as u8, u256::ONE, 0),
+        CodeByteType::Opcode
+    )]
+    #[case::push_jump_i(
+        OpFnData::func(Opcode::PushJumpI as u8, u256::ONE, 0),
+        CodeByteType::Opcode
+    )]
     #[case::terminator(OpFnData::terminator(0), CodeByteType::Opcode)]
     fn op_fn_data_code_byte_type_derives_the_type_from_the_handler_or_opcode(
         #[case] entry: OpFnData<false>,
