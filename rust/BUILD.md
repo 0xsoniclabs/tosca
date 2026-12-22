@@ -223,6 +223,9 @@ It is recommended to pass `--target` and `-Zbuild-std` to cargo.
 The thread sanitizer additionally needs `CFLAGS` so that mimalloc is instrumented as well.
 `-DMI_TSAN=1` makes mimalloc store its page flags in separate bytes instead of bits of a shared byte, which otherwise causes the thread sanitizer to report benign races.
 
+The memory sanitizer additionally needs `CC=clang` and `CFLAGS`, because it needs all C code instrumented.
+mimalloc gets its memory and randomness through raw syscalls that the sanitizer cannot see, so an ignorelist leaves its code unchecked.
+
 The address sanitizer additionally needs `-Cllvm-args=-asan-stack-dynamic-alloca=0` with features `tail-call` and `simd`.
 It keeps the locals in the fixed stack frame instead of a dynamic alloca, which LLVM rejects together with stack realignment in the preserve-none handlers.
 
@@ -235,7 +238,11 @@ rustup +nightly component add rust-src
 RUSTFLAGS="-Zsanitizer=address -Cllvm-args=-asan-stack-dynamic-alloca=0" \
     cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu
 
+# ignorelist for the memory sanitizer
+echo 'src:*/c_src/mimalloc/*' > /tmp/msan-ignorelist.txt
+
 # run tests with memory sanitizer
+CC=clang CFLAGS="-fsanitize=memory -fsanitize-memory-track-origins -fsanitize-ignorelist=/tmp/msan-ignorelist.txt" \
 RUSTFLAGS="-Zsanitizer=memory -Zsanitizer-memory-track-origins" \
     cargo +nightly test -Zbuild-std --target x86_64-unknown-linux-gnu
 
@@ -248,6 +255,7 @@ RUSTFLAGS="-Zsanitizer=address -Cllvm-args=-asan-stack-dynamic-alloca=0" \
     cargo +nightly run -Zbuild-std --target x86_64-unknown-linux-gnu --package benchmarks -- 1 all-short
 
 # run benchmarks with memory sanitizer
+CC=clang CFLAGS="-fsanitize=memory -fsanitize-memory-track-origins -fsanitize-ignorelist=/tmp/msan-ignorelist.txt" \
 RUSTFLAGS="-Zsanitizer=memory -Zsanitizer-memory-track-origins" \
     cargo +nightly run -Zbuild-std --target x86_64-unknown-linux-gnu --package benchmarks -- 1 all-short
 
