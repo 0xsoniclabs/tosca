@@ -47,17 +47,20 @@ func (a *ctAdapter) StepN(state *st.State, numSteps int) (*st.State, error) {
 
 	// Set up execution context.
 	var ctxt = &context{
-		pc:           int32(state.Pc),
-		params:       params,
-		context:      params.Context,
-		gas:          params.Gas,
-		refund:       tosca.Gas(state.GasRefund),
-		stack:        convertCtStackToSfvmStack(state.Stack),
-		memory:       memory,
-		code:         params.Code,
-		analysis:     a.vm.analysis.analyzeJumpDest(params.Code, params.CodeHash),
-		returnData:   state.LastCallReturnData.ToBytes(),
-		withShaCache: a.vm.config.WithShaCache,
+		pc:              int32(state.Pc),
+		params:          params,
+		context:         params.Context,
+		gas:             params.Gas,
+		stateGas:        params.StateGas,
+		chargedStateGas: state.StateGasCharged,
+		spilledStateGas: max(0, -state.StateGas),
+		refund:          tosca.Gas(state.GasRefund),
+		stack:           convertCtStackToSfvmStack(state.Stack),
+		memory:          memory,
+		code:            params.Code,
+		analysis:        a.vm.analysis.analyzeJumpDest(params.Code, params.CodeHash),
+		returnData:      state.LastCallReturnData.ToBytes(),
+		withShaCache:    a.vm.config.WithShaCache,
 	}
 
 	defer func() {
@@ -79,6 +82,8 @@ func (a *ctAdapter) StepN(state *st.State, numSteps int) (*st.State, error) {
 
 	state.Gas = ctxt.gas
 	state.GasRefund = ctxt.refund
+	state.StateGas = ctxt.stateGas - ctxt.spilledStateGas
+	state.StateGasCharged = ctxt.chargedStateGas
 	state.Stack = convertSfvmStackToCtStack(ctxt.stack, state.Stack)
 	state.Memory = convertSfvmMemoryToCtMemory(ctxt.memory)
 	state.LastCallReturnData = common.NewBytes(ctxt.returnData)

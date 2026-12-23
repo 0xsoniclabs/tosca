@@ -22,6 +22,8 @@ import (
 
 	"github.com/0xsoniclabs/tosca/go/tosca"
 	"github.com/0xsoniclabs/tosca/go/tosca/vm"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/holiman/uint256"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -944,6 +946,8 @@ func TestCreateShanghaiInitCodeSize(t *testing.T) {
 				stack:   NewStack(),
 				memory:  NewMemory(),
 				gas:     100_000,
+				// Covers the account creation since Amsterdam.
+				stateGas: 120 * 1530,
 			}
 
 			// Prepare stack arguments.
@@ -954,6 +958,10 @@ func TestCreateShanghaiInitCodeSize(t *testing.T) {
 			if test.expecedErr == nil {
 				runContext.EXPECT().Call(tosca.Create, gomock.Any()).Return(tosca.CallResult{}, nil)
 			}
+			// Since Amsterdam, the account creation depends on the destination.
+			runContext.EXPECT().GetNonce(gomock.Any()).AnyTimes()
+			runContext.EXPECT().GetBalance(gomock.Any()).AnyTimes()
+			runContext.EXPECT().GetCodeSize(gomock.Any()).AnyTimes()
 
 			err := genericCreate(&ctxt, tosca.Create)
 			if want, got := test.expecedErr, err; want != got {
@@ -1117,7 +1125,7 @@ func TestGenericDataCopy_CopiesDataIntoMemoryAndPadsExcessWithZeroes(t *testing.
 		*uint256.NewInt(15), // size
 	)
 
-	err := genericDataCopy(&ctxt, testBuffer)
+	err := genericDataCopy(&ctxt, func() []byte { return testBuffer })
 	if err != nil {
 		t.Fatalf("genericDataCopy failed: %v", err)
 	}
@@ -1162,7 +1170,7 @@ func TestGenericDataCopy_ReturnsErrorOn(t *testing.T) {
 				size,
 			)
 
-			err := genericDataCopy(&ctxt, testBuffer)
+			err := genericDataCopy(&ctxt, func() []byte { return testBuffer })
 			if want, got := test.expectedError, err; want != got {
 				t.Fatalf("unexpected return, wanted %v, got %v", want, got)
 			}
@@ -1316,6 +1324,7 @@ func TestSelfDestruct_NewAccountCost(t *testing.T) {
 		beneficiaryEmpty bool
 		balance          tosca.Value
 		cost             tosca.Gas
+		stateCost        tosca.Gas
 	}{
 		"beneficiary empty no balance": {
 			revision:         tosca.R15_Osaka,
@@ -1347,20 +1356,27 @@ func TestSelfDestruct_NewAccountCost(t *testing.T) {
 			beneficiaryEmpty: true,
 			balance:          tosca.Value{1},
 			cost:             AccountWriteCostEIP8038,
+			stateCost:        120 * 1530,
 		},
 		"beneficiary not empty with balance since amsterdam": {
 			revision:         tosca.R16_Amsterdam,
 			beneficiaryEmpty: false,
 			balance:          tosca.Value{1},
 			cost:             0,
+			stateCost:        0,
 		},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			cost := selfDestructNewAccountCost(test.revision, test.beneficiaryEmpty, test.balance)
+			cost, stateCost := selfDestructNewAccountCost(
+				test.revision, test.beneficiaryEmpty, test.balance,
+			)
 			if cost != test.cost {
 				t.Errorf("unexpected gas, wanted %d, got %d", test.cost, cost)
+			}
+			if stateCost != test.stateCost {
+				t.Errorf("unexpected state gas, wanted %d, got %d", test.stateCost, stateCost)
 			}
 		})
 	}
@@ -1373,8 +1389,12 @@ func TestSelfDestruct_ExistingAccountToNewBeneficiary(t *testing.T) {
 		cost     tosca.Gas
 	}{
 		// 25_000 for new account, 2_600 for beneficiary access
-		"cancun":    {tosca.R13_Cancun, 25_000 + 2_600},
-		"amsterdam": {tosca.R16_Amsterdam, AccountWriteCostEIP8038 + ColdAccountAccessCostEIP8038},
+		"cancun": {tosca.R13_Cancun, 25_000 + 2_600},
+		// Without a reservoir, the state gas is borrowed from regular gas.
+		"amsterdam": {
+			tosca.R16_Amsterdam,
+			AccountWriteCostEIP8038 + ColdAccountAccessCostEIP8038 + 120*1530,
+		},
 	}
 
 	for name, test := range tests {
@@ -1436,15 +1456,16 @@ func TestSelfDestruct_ProperlyReportsNotEnoughGas(t *testing.T) {
 				runContext := tosca.NewMockRunContext(ctrl)
 				runContext.EXPECT().AccessAccount(beneficiaryAddress).Return(beneficiaryAccess)
 
+				// An unpaid access ends the instruction before any account is read.
 				if accountEmpty {
-					runContext.EXPECT().GetCodeSize(beneficiaryAddress).Return(1)
+					runContext.EXPECT().GetCodeSize(beneficiaryAddress).Return(1).MaxTimes(1)
 				} else {
-					runContext.EXPECT().GetCodeSize(beneficiaryAddress).Return(0)
+					runContext.EXPECT().GetCodeSize(beneficiaryAddress).Return(0).MaxTimes(1)
 				}
 				runContext.EXPECT().GetBalance(beneficiaryAddress).AnyTimes()
 				runContext.EXPECT().GetNonce(beneficiaryAddress).AnyTimes()
 
-				runContext.EXPECT().GetBalance(selfAddress).Return(tosca.Value{1})
+				runContext.EXPECT().GetBalance(selfAddress).Return(tosca.Value{1}).MaxTimes(1)
 
 				ctxt := context{
 					params: tosca.Parameters{
@@ -1475,6 +1496,55 @@ func TestSelfDestruct_ProperlyReportsNotEnoughGas(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestSelfDestruct_ReadsNoAccountIfTheBeneficiaryAccessIsUnpaid(t *testing.T) {
+	// EIP-7928 leaves an account out of the block access list if its access
+	// cannot be paid.
+	tests := map[tosca.Revision]tosca.Gas{
+		tosca.R13_Cancun:    2600,
+		tosca.R16_Amsterdam: 3000,
+	}
+
+	for revision, access := range tests {
+		t.Run(revision.String(), func(t *testing.T) {
+			beneficiary := tosca.Address{1}
+			runContext := tosca.NewMockRunContext(gomock.NewController(t))
+			runContext.EXPECT().AccessAccount(beneficiary).Return(tosca.ColdAccess)
+			ctxt := getEmptyContext()
+			ctxt.context = runContext
+			ctxt.params.Revision = revision
+			ctxt.gas = access - 1
+			ctxt.stack.push(new(uint256.Int).SetBytes20(beneficiary[:]))
+
+			_, err := opSelfdestruct(&ctxt)
+
+			require.ErrorIs(t, err, errOutOfGas)
+		})
+	}
+}
+
+func TestSelfDestruct_FailsIfTheNewAccountsStateGasIsUnpaid(t *testing.T) {
+	beneficiary, self := tosca.Address{1}, tosca.Address{2}
+	runContext := tosca.NewMockRunContext(gomock.NewController(t))
+	runContext.EXPECT().AccessAccount(beneficiary).Return(tosca.WarmAccess)
+	runContext.EXPECT().GetBalance(self).Return(tosca.Value{1})
+	runContext.EXPECT().GetNonce(beneficiary)
+	runContext.EXPECT().GetBalance(beneficiary)
+	runContext.EXPECT().GetCodeSize(beneficiary)
+	ctxt := getEmptyContext()
+	ctxt.context = runContext
+	ctxt.params.Revision = tosca.R16_Amsterdam
+	ctxt.params.Recipient = self
+	// After 9000 for the account write, reservoir and regular gas together
+	// fall one short of the state charge.
+	ctxt.stateGas = 120 * 1530 / 2
+	ctxt.gas = 9000 + 120*1530/2 - 1
+	ctxt.stack.push(new(uint256.Int).SetBytes20(beneficiary[:]))
+
+	_, err := opSelfdestruct(&ctxt)
+
+	require.ErrorIs(t, err, errOutOfGas)
 }
 
 func TestSelfDestruct_ReportsTheMovedBalanceInATransferLogSinceAmsterdam(t *testing.T) {
@@ -1683,6 +1753,168 @@ func TestGenericCreate_ForwardsParametersAndReturnsCalleeResult(t *testing.T) {
 	require.Equal(tosca.Gas(3), ctxt.refund)
 }
 
+func TestNewContractAddress_MatchesGoEthereum(t *testing.T) {
+	sender := tosca.Address{0x6a, 0xc7, 0xea, 0x33}
+	salt := tosca.Hash{31: 7}
+	initCode := []byte{0x60, 0x00, 0x60, 0x00}
+	for _, nonce := range []uint64{0, 1, 0x7f, 0x80, 0xff, 0x100, math.MaxUint64 - 1} {
+		want := crypto.CreateAddress(common.Address(sender), nonce)
+		got := newContractAddress(tosca.Create, sender, nonce, salt, initCode)
+		require.Equal(t, tosca.Address(want), got, "nonce %d", nonce)
+	}
+	initCodeHash := crypto.Keccak256(initCode)
+	want := crypto.CreateAddress2(common.Address(sender), common.Hash(salt), initCodeHash)
+	got := newContractAddress(tosca.Create2, sender, 5, salt, initCode)
+	require.Equal(t, tosca.Address(want), got)
+}
+
+func TestGenericCreate_AmsterdamAbortsWithoutChargeAtMaxDepthOrExhaustedNonce(t *testing.T) {
+	tests := map[string]struct {
+		depth int
+		nonce uint64
+	}{
+		"max depth":       {depth: 1024},
+		"exhausted nonce": {nonce: math.MaxUint64},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			recipient := tosca.Address{1}
+			runContext := tosca.NewMockRunContext(gomock.NewController(t))
+			runContext.EXPECT().GetNonce(recipient).Return(test.nonce)
+			ctxt := getEmptyContext()
+			ctxt.context = runContext
+			ctxt.params.Revision = tosca.R16_Amsterdam
+			ctxt.params.Depth = test.depth
+			ctxt.params.Recipient = recipient
+			ctxt.gas = 1_000_000
+			ctxt.returnData = []byte{0x01}
+			zero := *uint256.NewInt(0)
+			ctxt.stack = fillStack(zero, zero, zero)
+
+			require.NoError(t, genericCreate(&ctxt, tosca.Create))
+
+			require.Equal(t, uint256.NewInt(0), ctxt.stack.peek())
+			require.Nil(t, ctxt.returnData)
+			require.Equal(t, tosca.Gas(1_000_000), ctxt.gas)
+			require.Equal(t, tosca.Gas(0), ctxt.chargedStateGas)
+		})
+	}
+}
+
+func TestGenericCreate_AmsterdamChargesAccountCreationOnlyForAnEmptyDestination(t *testing.T) {
+	recipient := tosca.Address{1}
+	salt := tosca.Hash{31: 7}
+	tests := map[string]struct {
+		nonce   uint64
+		balance tosca.Value
+		code    int
+		charged bool
+	}{
+		"empty":        {charged: true},
+		"with nonce":   {nonce: 1},
+		"with balance": {balance: tosca.Value{31: 1}},
+		"with code":    {code: 1},
+	}
+	for _, kind := range []tosca.CallKind{tosca.Create, tosca.Create2} {
+		destination := newContractAddress(kind, recipient, 0, salt, nil)
+		for name, test := range tests {
+			t.Run(kind.String()+"/"+name, func(t *testing.T) {
+				runContext := tosca.NewMockRunContext(gomock.NewController(t))
+				runContext.EXPECT().GetNonce(recipient).Return(uint64(0))
+				runContext.EXPECT().GetNonce(destination).Return(test.nonce)
+				runContext.EXPECT().GetBalance(destination).Return(test.balance).AnyTimes()
+				runContext.EXPECT().GetCodeSize(destination).Return(test.code).AnyTimes()
+				runContext.EXPECT().Call(kind, gomock.Any()).
+					Return(tosca.CallResult{Success: true}, nil)
+				ctxt := getEmptyContext()
+				ctxt.context = runContext
+				ctxt.params.Revision = tosca.R16_Amsterdam
+				ctxt.params.Recipient = recipient
+				ctxt.gas = 1_000_000
+				ctxt.stateGas = 120 * 1530
+				// top of stack first: value, offset, size, and salt for CREATE2
+				zero, saltWord := *uint256.NewInt(0), *new(uint256.Int).SetBytes32(salt[:])
+				ctxt.stack = fillStack(zero, zero, zero, saltWord)
+
+				require.NoError(t, genericCreate(&ctxt, kind))
+
+				want := tosca.Gas(0)
+				if test.charged {
+					want = 120 * 1530
+				}
+				require.Equal(t, want, ctxt.chargedStateGas)
+			})
+		}
+	}
+}
+
+func TestGenericCreate_AmsterdamFailsIfTheAccountCreationIsUnpaid(t *testing.T) {
+	runContext := tosca.NewMockRunContext(gomock.NewController(t))
+	runContext.EXPECT().GetNonce(gomock.Any()).AnyTimes()
+	runContext.EXPECT().GetBalance(gomock.Any()).AnyTimes()
+	runContext.EXPECT().GetCodeSize(gomock.Any()).AnyTimes()
+	ctxt := getEmptyContext()
+	ctxt.context = runContext
+	ctxt.params.Revision = tosca.R16_Amsterdam
+	// Reservoir and regular gas together fall one short of the charge.
+	ctxt.stateGas = 120 * 1530 / 2
+	ctxt.gas = 120*1530 - ctxt.stateGas - 1
+	zero := *uint256.NewInt(0)
+	ctxt.stack = fillStack(zero, zero, zero)
+
+	require.ErrorIs(t, genericCreate(&ctxt, tosca.Create), errOutOfGas)
+}
+
+func TestGenericCreate_AmsterdamRefundsTheAccountCreationIfTheCreationFails(t *testing.T) {
+	const (
+		gas  = tosca.Gas(1_000_000)
+		cost = tosca.Gas(120 * 1530)
+	)
+	reservoirs := map[string]tosca.Gas{
+		"reservoir covers the charge": cost,
+		"reservoir covers half":       cost / 2,
+		"no reservoir":                0,
+	}
+
+	for _, success := range []bool{true, false} {
+		for name, reservoir := range reservoirs {
+			t.Run(fmt.Sprintf("success=%t/%s", success, name), func(t *testing.T) {
+				require := require.New(t)
+				runContext := tosca.NewMockRunContext(gomock.NewController(t))
+				runContext.EXPECT().GetNonce(gomock.Any()).AnyTimes()
+				runContext.EXPECT().GetBalance(gomock.Any()).AnyTimes()
+				runContext.EXPECT().GetCodeSize(gomock.Any()).AnyTimes()
+				runContext.EXPECT().Call(tosca.Create, gomock.Any()).DoAndReturn(
+					func(_ tosca.CallKind, p tosca.CallParameters) (tosca.CallResult, error) {
+						return tosca.CallResult{Success: success, GasLeft: p.Gas}, nil
+					})
+				ctxt := getEmptyContext()
+				ctxt.context = runContext
+				ctxt.params.Revision = tosca.R16_Amsterdam
+				ctxt.gas = gas
+				ctxt.stateGas = reservoir
+				zero := *uint256.NewInt(0)
+				ctxt.stack = fillStack(zero, zero, zero)
+
+				require.NoError(genericCreate(&ctxt, tosca.Create))
+
+				borrowed := cost - reservoir
+				if success {
+					require.Equal(gas-borrowed, ctxt.gas)
+					require.Equal(tosca.Gas(0), ctxt.stateGas)
+					require.Equal(cost, ctxt.chargedStateGas)
+					require.Equal(borrowed, ctxt.spilledStateGas)
+				} else {
+					require.Equal(gas, ctxt.gas)
+					require.Equal(reservoir, ctxt.stateGas)
+					require.Equal(tosca.Gas(0), ctxt.chargedStateGas)
+					require.Equal(tosca.Gas(0), ctxt.spilledStateGas)
+				}
+			})
+		}
+	}
+}
+
 func TestOpEndWithResult_ReturnsExpectedState(t *testing.T) {
 	c := getEmptyContext()
 	c.stack.push(uint256.NewInt(1))
@@ -1835,6 +2067,32 @@ func TestInstructions_ExtCodeSizeAndCopy_ChargeACodeReadSinceAmsterdam(t *testin
 				require.Equal(tosca.Gas(0), ctxt.gas)
 			})
 		}
+	}
+}
+
+func TestInstructions_ExtCodeCopy_ReadsNoCodeIfTheCopyIsUnpaid(t *testing.T) {
+	// EIP-7928 leaves an account out of the block access list if a charge due
+	// before reading it cannot be paid.
+	tests := map[tosca.Revision]tosca.Gas{
+		tosca.R15_Osaka: 100,
+		// Reading the code costs a warm access on top.
+		tosca.R16_Amsterdam: 100 + 100,
+	}
+
+	for revision, access := range tests {
+		t.Run(revision.String(), func(t *testing.T) {
+			runContext := tosca.NewMockRunContext(gomock.NewController(t))
+			runContext.EXPECT().AccessAccount(gomock.Any()).Return(tosca.WarmAccess)
+			ctxt := getEmptyContext()
+			ctxt.context = runContext
+			ctxt.params.Revision = revision
+			ctxt.gas = access
+			// top of stack first: address, memOffset, codeOffset, length
+			zero := *uint256.NewInt(0)
+			ctxt.stack = fillStack(zero, zero, zero, *uint256.NewInt(32))
+
+			require.ErrorIs(t, opExtCodeCopy(&ctxt), errOutOfGas)
+		})
 	}
 }
 
@@ -2358,8 +2616,11 @@ func TestGenericCall_ChargesForTransferringValue(t *testing.T) {
 		// CALLCODE runs in the caller's account, so it never creates one.
 		"callcode to a new account": {osaka, callCode, 0, 100 + 9000},
 
-		"to an existing account since amsterdam":    {amsterdam, call, 1, warm + transferAmsterdam},
-		"to a new account since amsterdam":          {amsterdam, call, 0, warm + transferAmsterdam},
+		"to an existing account since amsterdam": {amsterdam, call, 1, warm + transferAmsterdam},
+		// Without a reservoir, the state gas is borrowed from regular gas.
+		"to a new account since amsterdam": {
+			amsterdam, call, 0, warm + transferAmsterdam + 120*1530,
+		},
 		"callcode to a new account since amsterdam": {amsterdam, callCode, 0, warm + transferAmsterdam},
 	}
 
@@ -2369,7 +2630,7 @@ func TestGenericCall_ChargesForTransferringValue(t *testing.T) {
 				require := require.New(t)
 				runContext := tosca.NewMockRunContext(gomock.NewController(t))
 				runContext.EXPECT().AccessAccount(target).Return(tosca.WarmAccess)
-				runContext.EXPECT().GetCode(target)
+				runContext.EXPECT().GetCode(target).AnyTimes()
 				runContext.EXPECT().GetNonce(target).Return(test.targetNonce).AnyTimes()
 				runContext.EXPECT().GetBalance(target).AnyTimes()
 				runContext.EXPECT().GetCodeSize(target).AnyTimes()
@@ -2406,6 +2667,159 @@ func TestGenericCall_ChargesForTransferringValue(t *testing.T) {
 				} else {
 					require.NoError(err)
 					require.Equal(tosca.Gas(0), ctxt.gas)
+				}
+			})
+		}
+	}
+}
+
+func TestGenericCall_ReadsNoAccountIfTheValueTransferIsUnpaid(t *testing.T) {
+	// EIP-7928 leaves an account out of the block access list if a charge due
+	// before reading it cannot be paid.
+	tests := map[tosca.Revision]tosca.Gas{
+		tosca.R15_Osaka: 9000,
+		// 9000 for the account write, 2300 for the stipend
+		tosca.R16_Amsterdam: 9000 + 2300,
+	}
+
+	for revision, transfer := range tests {
+		t.Run(revision.String(), func(t *testing.T) {
+			target := tosca.Address{2}
+			runContext := tosca.NewMockRunContext(gomock.NewController(t))
+			runContext.EXPECT().AccessAccount(target).Return(tosca.WarmAccess)
+			ctxt := getEmptyContext()
+			ctxt.context = runContext
+			ctxt.params.Revision = revision
+			targetWarmAccessCost := tosca.Gas(100)
+			ctxt.gas = targetWarmAccessCost + transfer - 1
+			// top of stack first: gas, address, value, inOffset, inSize, retOffset, retSize
+			zero := *uint256.NewInt(0)
+			ctxt.stack = fillStack(
+				zero, *new(uint256.Int).SetBytes20(target[:]), *uint256.NewInt(1),
+				zero, zero, zero, zero,
+			)
+
+			require.ErrorIs(t, genericCall(&ctxt, tosca.Call), errOutOfGas)
+		})
+	}
+}
+
+func TestGenericCall_ReadsAPaidForDelegatedTargetSinceAmsterdam(t *testing.T) {
+	caller, account, target := tosca.Address{1}, tosca.Address{2}, tosca.Address{3}
+	delegation := append(tosca.Code{0xef, 0x01, 0x00}, target[:]...)
+	// Both the account and the delegated target are warm.
+	const accesses = tosca.Gas(2 * 100)
+	// 9000 for the account write, 2300 for the stipend
+	paid := accesses + 9000 + 2300
+	tests := map[string]struct {
+		revision tosca.Revision
+		gas      tosca.Gas
+		err      error
+		wantRead bool
+	}{
+		"access paid":     {tosca.R16_Amsterdam, paid, nil, true},
+		"access not paid": {tosca.R16_Amsterdam, paid - 1, errOutOfGas, false},
+		"access paid before amsterdam": {
+			tosca.R15_Osaka, accesses + 9000, nil, false,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			runContext := tosca.NewMockRunContext(gomock.NewController(t))
+			runContext.EXPECT().AccessAccount(account).Return(tosca.WarmAccess)
+			runContext.EXPECT().GetCode(account).Return(delegation)
+			runContext.EXPECT().AccessAccount(target).Return(tosca.WarmAccess)
+			runContext.EXPECT().GetNonce(account).AnyTimes()
+			runContext.EXPECT().GetBalance(account).AnyTimes()
+			runContext.EXPECT().GetCodeSize(account).Return(len(delegation)).AnyTimes()
+			// The caller cannot pay the value, so the call never reaches the host.
+			runContext.EXPECT().GetBalance(caller).AnyTimes()
+			if test.wantRead {
+				runContext.EXPECT().GetCode(target)
+			}
+			ctxt := getEmptyContext()
+			ctxt.context = runContext
+			ctxt.params.Revision = test.revision
+			ctxt.params.Recipient = caller
+			ctxt.gas = test.gas
+			// top of stack first: gas, address, value, inOffset, inSize, retOffset, retSize
+			zero := *uint256.NewInt(0)
+			ctxt.stack = fillStack(
+				zero, *new(uint256.Int).SetBytes20(account[:]), *uint256.NewInt(1),
+				zero, zero, zero, zero,
+			)
+
+			require.Equal(t, test.err, genericCall(&ctxt, tosca.Call))
+		})
+	}
+}
+
+func TestGenericCall_AccountCreationIsRefundedIfTheCallFails(t *testing.T) {
+	caller, target := tosca.Address{1}, tosca.Address{2}
+	const (
+		gas  = tosca.Gas(1_000_000)
+		cost = tosca.Gas(120 * 1530)
+		// 100 for the warm access, 9000 for the account write. The callee
+		// hands back the stipend unused.
+		paid = 100 + 9000
+	)
+	outcomes := map[string]struct {
+		balance  tosca.Value
+		success  bool
+		refunded bool
+	}{
+		"call succeeds":        {balance: tosca.Value{31: 1}, success: true},
+		"caller lacks balance": {refunded: true},
+		"callee fails":         {balance: tosca.Value{31: 1}, refunded: true},
+	}
+	reservoirs := map[string]tosca.Gas{
+		"reservoir covers the charge": cost,
+		"reservoir covers half":       cost / 2,
+		"no reservoir":                0,
+	}
+
+	for outcomeName, outcome := range outcomes {
+		for reservoirName, reservoir := range reservoirs {
+			t.Run(outcomeName+"/"+reservoirName, func(t *testing.T) {
+				require := require.New(t)
+				runContext := tosca.NewMockRunContext(gomock.NewController(t))
+				runContext.EXPECT().AccessAccount(target).Return(tosca.WarmAccess)
+				runContext.EXPECT().GetCode(target)
+				runContext.EXPECT().GetNonce(target).AnyTimes()
+				runContext.EXPECT().GetBalance(target).AnyTimes()
+				runContext.EXPECT().GetCodeSize(target).AnyTimes()
+				runContext.EXPECT().GetBalance(caller).Return(outcome.balance)
+				runContext.EXPECT().Call(tosca.Call, gomock.Any()).DoAndReturn(
+					func(_ tosca.CallKind, p tosca.CallParameters) (tosca.CallResult, error) {
+						return tosca.CallResult{Success: outcome.success, GasLeft: p.Gas}, nil
+					}).MaxTimes(1)
+				ctxt := getEmptyContext()
+				ctxt.context = runContext
+				ctxt.params.Revision = tosca.R16_Amsterdam
+				ctxt.params.Recipient = caller
+				ctxt.gas = gas
+				ctxt.stateGas = reservoir
+				// top of stack first: gas, address, value, inOffset, inSize, retOffset, retSize
+				zero := *uint256.NewInt(0)
+				ctxt.stack = fillStack(
+					zero, *new(uint256.Int).SetBytes20(target[:]), *uint256.NewInt(1),
+					zero, zero, zero, zero,
+				)
+
+				require.NoError(genericCall(&ctxt, tosca.Call))
+
+				borrowed := cost - reservoir
+				if outcome.refunded {
+					require.Equal(gas-paid, ctxt.gas)
+					require.Equal(reservoir, ctxt.stateGas)
+					require.Equal(tosca.Gas(0), ctxt.chargedStateGas)
+					require.Equal(tosca.Gas(0), ctxt.spilledStateGas)
+				} else {
+					require.Equal(gas-paid-borrowed, ctxt.gas)
+					require.Equal(tosca.Gas(0), ctxt.stateGas)
+					require.Equal(cost, ctxt.chargedStateGas)
+					require.Equal(borrowed, ctxt.spilledStateGas)
 				}
 			})
 		}
@@ -2675,8 +3089,9 @@ func TestGenericCall_DelegationDesignationIsBilledOnlyInPrague(t *testing.T) {
 				// EIP-2929 call destination access cost
 				runContext.EXPECT().AccessAccount(tosca.Address{}).Return(tosca.WarmAccess)
 
-				runContext.EXPECT().GetCode(gomock.Any()).Return(test.toAddressCode).MaxTimes(1)
+				runContext.EXPECT().GetCode(tosca.Address{}).Return(test.toAddressCode).MaxTimes(1)
 				runContext.EXPECT().AccessAccount(targetAddress).Return(test.access).MaxTimes(1)
+				runContext.EXPECT().GetCode(targetAddress).AnyTimes()
 				runContext.EXPECT().Call(kind, gomock.Any()).Return(tosca.CallResult{}, nil)
 
 				ctxt := getEmptyContext()
