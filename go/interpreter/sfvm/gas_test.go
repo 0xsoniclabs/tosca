@@ -61,7 +61,11 @@ func TestGas_getStaticGasPrices_MatchesTheSpecificationForEveryOpCodeAndRevision
 		vm.CALL, vm.CALLCODE, vm.STATICCALL, vm.DELEGATECALL,
 	}
 
-	for revision := tosca.R07_Istanbul; revision <= newestSupportedRevision; revision++ {
+	repricedFromAmsterdam := map[vm.OpCode]tosca.Gas{
+		vm.CREATE: CreateAccessCostEIP8038, vm.CREATE2: CreateAccessCostEIP8038,
+	}
+
+	for _, revision := range tosca.GetAllKnownRevisions() {
 		t.Run(revision.String(), func(t *testing.T) {
 			require := require.New(t)
 			want := map[vm.OpCode]tosca.Gas{}
@@ -74,6 +78,10 @@ func TestGas_getStaticGasPrices_MatchesTheSpecificationForEveryOpCodeAndRevision
 				}
 				if revision >= tosca.R09_Berlin && slices.Contains(zeroedFromBerlin, op) {
 					price = 0
+				}
+				repriced, found := repricedFromAmsterdam[op]
+				if found && revision >= tosca.R16_Amsterdam {
+					price = repriced
 				}
 				want[op] = price
 				got[op] = getStaticGasPrices(revision).get(op)
@@ -128,7 +136,12 @@ func TestGas_getDynamicCostsForSstore_exhaustive(t *testing.T) {
 	specs[tosca.R13_Cancun] = specs[tosca.R12_Shanghai]
 	specs[tosca.R14_Prague] = specs[tosca.R13_Cancun]
 	specs[tosca.R15_Osaka] = specs[tosca.R14_Prague]
-	specs[tosca.R16_Amsterdam] = specs[tosca.R15_Osaka]
+	// Creating a slot is charged in the state dimension, see EIP-8037.
+	specs[tosca.R16_Amsterdam] = makeSpec(
+		WarmStorageReadCostEIP2929+StorageWriteCostEIP8038,
+		WarmStorageReadCostEIP2929+StorageWriteCostEIP8038,
+		WarmStorageReadCostEIP2929,
+	)
 
 	// Check that gas prices are computed correctly.
 	for _, revision := range tosca.GetAllKnownRevisions() {
@@ -207,7 +220,11 @@ func TestGas_getRefundForSstore_exhaustive(t *testing.T) {
 	specs[tosca.R13_Cancun] = specs[tosca.R12_Shanghai]
 	specs[tosca.R14_Prague] = specs[tosca.R13_Cancun]
 	specs[tosca.R15_Osaka] = specs[tosca.R14_Prague]
-	specs[tosca.R16_Amsterdam] = specs[tosca.R15_Osaka]
+	specs[tosca.R16_Amsterdam] = makeSpec(
+		StorageClearRefundEIP8038,
+		StorageWriteCostEIP8038,
+		StorageWriteCostEIP8038,
+	)
 
 	// Check that gas prices are computed correctly.
 	for _, revision := range tosca.GetAllKnownRevisions() {

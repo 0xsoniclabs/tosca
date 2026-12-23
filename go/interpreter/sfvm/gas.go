@@ -20,21 +20,97 @@ const (
 	CallValueTransferGas tosca.Gas = 9000  // Paid for CALL when the value transfer is non-zero.
 	CallStipend          tosca.Gas = 2300  // Free gas given at beginning of call.
 
+	CreateBySelfdestructGas tosca.Gas = 25000 // Paid for SELFDESTRUCT when the beneficiary didn't exist prior.
+	InitCodeWordGas         tosca.Gas = 2     // Once per word of the init code when creating a contract.
+
 	ColdSloadCostEIP2929         tosca.Gas = 2100 // Cost of cold SLOAD after EIP 2929
 	ColdAccountAccessCostEIP2929 tosca.Gas = 2600 // Cost of cold account access after EIP 2929
 
 	SloadGasEIP2200                   tosca.Gas = 800   // Cost of SLOAD after EIP 2200 (part of Istanbul)
 	SstoreClearsScheduleRefundEIP2200 tosca.Gas = 15000 // Once per SSTORE operation for clearing an originally existing storage slot
+	SstoreClearsScheduleRefundEIP3529 tosca.Gas = 4800  // Refund for clearing a slot after EIP 3529 (part of London)
 
 	SstoreResetGasEIP2200      tosca.Gas = 5000  // Once per SSTORE operation from clean non-zero to something else
 	SstoreSetGasEIP2200        tosca.Gas = 20000 // Once per SSTORE operation from clean zero to non-zero
+	SstoreSentryGasEIP2200     tosca.Gas = 2300  // Minimum gas left for an SSTORE, not consumed
 	WarmStorageReadCostEIP2929 tosca.Gas = 100   // Cost of reading warm storage after EIP 2929
+
+	ColdAccountAccessCostEIP8038 tosca.Gas = 3000
+	ColdStorageAccessCostEIP8038 tosca.Gas = 2100
+	AccountWriteCostEIP8038      tosca.Gas = 9000
+	StorageWriteCostEIP8038      tosca.Gas = 10000
+	StorageClearRefundEIP8038    tosca.Gas = 11616
+	CreateAccessCostEIP8038      tosca.Gas = 12000
 
 	UNKNOWN_GAS_PRICE = 999999
 )
 
+func getAccountAccessCost(revision tosca.Revision, accessStatus tosca.AccessStatus) tosca.Gas {
+	if accessStatus == tosca.WarmAccess {
+		return WarmStorageReadCostEIP2929
+	}
+	if revision >= tosca.R16_Amsterdam {
+		return ColdAccountAccessCostEIP8038
+	}
+	return ColdAccountAccessCostEIP2929
+}
+
+func getStorageAccessCost(revision tosca.Revision, accessStatus tosca.AccessStatus) tosca.Gas {
+	if accessStatus == tosca.WarmAccess {
+		return WarmStorageReadCostEIP2929
+	}
+	if revision >= tosca.R16_Amsterdam {
+		return ColdStorageAccessCostEIP8038
+	}
+	return ColdSloadCostEIP2929
+}
+
+func getSstoreColdAccessSurcharge(revision tosca.Revision) tosca.Gas {
+	if revision >= tosca.R16_Amsterdam {
+		// getDynamicCostsForSstore already charges a warm access.
+		return ColdStorageAccessCostEIP8038 - WarmStorageReadCostEIP2929
+	}
+	return ColdSloadCostEIP2929
+}
+
+func getCodeReadCost(revision tosca.Revision) tosca.Gas {
+	if revision >= tosca.R16_Amsterdam {
+		return WarmStorageReadCostEIP2929
+	}
+	return 0
+}
+
+// getCallValueTransferCost covers the stipend granted to the callee.
+func getCallValueTransferCost(revision tosca.Revision) tosca.Gas {
+	if revision >= tosca.R16_Amsterdam {
+		return AccountWriteCostEIP8038 + CallStipend
+	}
+	return CallValueTransferGas
+}
+
+func getCallAccountCreationCost(revision tosca.Revision) tosca.Gas {
+	if revision >= tosca.R16_Amsterdam {
+		// The write to the account is part of getCallValueTransferCost.
+		return 0
+	}
+	return CallNewAccountGas
+}
+
+const (
+	maxCodeSize        = 24576
+	maxCodeSizeEIP7954 = 65536
+)
+
+func getMaxInitCodeSize(revision tosca.Revision) uint64 {
+	if revision >= tosca.R16_Amsterdam {
+		return 2 * maxCodeSizeEIP7954
+	}
+	return 2 * maxCodeSize
+}
+
 var static_gas_prices = newOpCodePropertyMap(getStaticGasPriceInternal)
 var static_gas_prices_berlin = newOpCodePropertyMap(getBerlinGasPriceInternal)
+var static_gas_prices_amsterdam = newOpCodePropertyMap(getAmsterdamGasPriceInternal)
 
 // numOpCodes is the number of opcodes in the EVM.
 const numOpCodes = 256
@@ -92,7 +168,23 @@ func getBerlinGasPriceInternal(op vm.OpCode) tosca.Gas {
 	return gp
 }
 
+func getAmsterdamGasPriceInternal(op vm.OpCode) tosca.Gas {
+	gp := getBerlinGasPriceInternal(op)
+
+	// Changed static gas prices with EIP-8038
+	switch op {
+	case vm.CREATE:
+		gp = CreateAccessCostEIP8038
+	case vm.CREATE2:
+		gp = CreateAccessCostEIP8038
+	}
+	return gp
+}
+
 func getStaticGasPrices(revision tosca.Revision) *opCodePropertyMap[tosca.Gas] {
+	if revision >= tosca.R16_Amsterdam {
+		return &static_gas_prices_amsterdam
+	}
 	if revision >= tosca.R09_Berlin {
 		return &static_gas_prices_berlin
 	}
@@ -269,6 +361,18 @@ func getDynamicCostsForSstore(
 	revision tosca.Revision,
 	storageStatus tosca.StorageStatus,
 ) tosca.Gas {
+	// Creating a slot is charged in the state dimension, see EIP-8037.
+	if revision >= tosca.R16_Amsterdam {
+		switch storageStatus {
+		case tosca.StorageAdded,
+			tosca.StorageModified,
+			tosca.StorageDeleted:
+			return WarmStorageReadCostEIP2929 + StorageWriteCostEIP8038
+		default:
+			return WarmStorageReadCostEIP2929
+		}
+	}
+
 	switch storageStatus {
 	case tosca.StorageAdded:
 		return 20000
@@ -291,21 +395,38 @@ func getRefundForSstore(
 	revision tosca.Revision,
 	storageStatus tosca.StorageStatus,
 ) tosca.Gas {
+	if revision >= tosca.R16_Amsterdam {
+		switch storageStatus {
+		case tosca.StorageDeleted,
+			tosca.StorageModifiedDeleted:
+			return StorageClearRefundEIP8038
+		case tosca.StorageDeletedAdded:
+			return -StorageClearRefundEIP8038
+		case tosca.StorageDeletedRestored:
+			return StorageWriteCostEIP8038 - StorageClearRefundEIP8038
+		case tosca.StorageAddedDeleted,
+			tosca.StorageModifiedRestored:
+			return StorageWriteCostEIP8038
+		default:
+			return 0
+		}
+	}
+
 	switch storageStatus {
 	case tosca.StorageDeleted,
 		tosca.StorageModifiedDeleted:
 		if revision >= tosca.R10_London {
-			return 4800
+			return SstoreClearsScheduleRefundEIP3529
 		}
 		return 15000
 	case tosca.StorageDeletedAdded:
 		if revision >= tosca.R10_London {
-			return -4800
+			return -SstoreClearsScheduleRefundEIP3529
 		}
 		return -15000
 	case tosca.StorageDeletedRestored:
 		if revision >= tosca.R10_London {
-			return -4800 + 5000 - 2100 - 100
+			return -SstoreClearsScheduleRefundEIP3529 + 5000 - 2100 - 100
 		} else if revision >= tosca.R09_Berlin {
 			return -15000 + 5000 - 2100 - 100
 		}
