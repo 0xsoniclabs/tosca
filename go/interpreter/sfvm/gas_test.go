@@ -251,10 +251,10 @@ func TestGas_getRefundForSstore_exhaustive(t *testing.T) {
 
 func TestGas_getStateCostsForSstore(t *testing.T) {
 	charges := map[tosca.StorageStatus]tosca.Gas{
-		tosca.StorageAdded: StorageCreationStateCostAmsterdam,
+		tosca.StorageAdded: 64 * 1530,
 	}
 	refunds := map[tosca.StorageStatus]tosca.Gas{
-		tosca.StorageAddedDeleted: StorageCreationStateCostAmsterdam,
+		tosca.StorageAddedDeleted: 64 * 1530,
 	}
 
 	for _, revision := range tosca.GetAllKnownRevisions() {

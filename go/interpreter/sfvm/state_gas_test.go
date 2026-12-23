@@ -21,9 +21,11 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
+// An SSTORE creating a cold slot costs 2100 for the access and 10_000 for the
+// write, and 64 state bytes at 1530 gas each.
 const (
-	sstoreRegularCost = ColdStorageAccessCostEIP8038 + StorageWriteCostEIP8038
-	sstoreStateCost   = StorageCreationStateCostAmsterdam
+	sstoreRegularCost = tosca.Gas(2100 + 10_000)
+	sstoreStateCost   = tosca.Gas(64 * 1530)
 	twoPushesCost     = tosca.Gas(2 * 3)
 )
 
@@ -121,7 +123,7 @@ func TestStateGas_ClearingAnAddedSlotRefundsItsCharge(t *testing.T) {
 	}
 	// Restoring the slot costs a warm access only, and the gas borrowed for
 	// the slot is repaid.
-	wantGas := gas - 2*twoPushesCost - sstoreRegularCost - WarmStorageReadCostEIP2929
+	wantGas := gas - 2*twoPushesCost - sstoreRegularCost - 100
 
 	reservoirs := map[string]tosca.Gas{
 		"reservoir covers the charge": sstoreStateCost,
@@ -312,7 +314,7 @@ func TestStateGas_NestedCallsCarryTheStateDimension(t *testing.T) {
 			run: genericCall,
 			// top of stack first: gas, address, value, inOffset, inSize, retOffset, retSize
 			stack: []uint256.Int{forwarded, zero, zero, zero, zero, zero, zero},
-			paid:  WarmStorageReadCostEIP2929,
+			paid:  100,
 		},
 		tosca.Create: {
 			run: genericCreate,

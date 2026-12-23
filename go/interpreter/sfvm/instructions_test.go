@@ -947,7 +947,7 @@ func TestCreateShanghaiInitCodeSize(t *testing.T) {
 				memory:  NewMemory(),
 				gas:     100_000,
 				// Covers the account creation since Amsterdam.
-				stateGas: AccountCreationStateCostAmsterdam,
+				stateGas: 120 * 1530,
 			}
 
 			// Prepare stack arguments.
@@ -1356,7 +1356,7 @@ func TestSelfDestruct_NewAccountCost(t *testing.T) {
 			beneficiaryEmpty: true,
 			balance:          tosca.Value{1},
 			cost:             AccountWriteCostEIP8038,
-			stateCost:        AccountCreationStateCostAmsterdam,
+			stateCost:        120 * 1530,
 		},
 		"beneficiary not empty with balance since amsterdam": {
 			revision:         tosca.R16_Amsterdam,
@@ -1393,8 +1393,7 @@ func TestSelfDestruct_ExistingAccountToNewBeneficiary(t *testing.T) {
 		// Without a reservoir, the state gas is borrowed from regular gas.
 		"amsterdam": {
 			tosca.R16_Amsterdam,
-			AccountWriteCostEIP8038 + ColdAccountAccessCostEIP8038 +
-				AccountCreationStateCostAmsterdam,
+			AccountWriteCostEIP8038 + ColdAccountAccessCostEIP8038 + 120*1530,
 		},
 	}
 
@@ -1503,8 +1502,8 @@ func TestSelfDestruct_ReadsNoAccountIfTheBeneficiaryAccessIsUnpaid(t *testing.T)
 	// EIP-7928 leaves an account out of the block access list if its access
 	// cannot be paid.
 	tests := map[tosca.Revision]tosca.Gas{
-		tosca.R13_Cancun:    ColdAccountAccessCostEIP2929,
-		tosca.R16_Amsterdam: ColdAccountAccessCostEIP8038,
+		tosca.R13_Cancun:    2600,
+		tosca.R16_Amsterdam: 3000,
 	}
 
 	for revision, access := range tests {
@@ -1537,9 +1536,10 @@ func TestSelfDestruct_FailsIfTheNewAccountsStateGasIsUnpaid(t *testing.T) {
 	ctxt.context = runContext
 	ctxt.params.Revision = tosca.R16_Amsterdam
 	ctxt.params.Recipient = self
-	// Reservoir and regular gas together fall one short of the state charge.
-	ctxt.stateGas = AccountCreationStateCostAmsterdam / 2
-	ctxt.gas = AccountWriteCostEIP8038 + AccountCreationStateCostAmsterdam/2 - 1
+	// After 9000 for the account write, reservoir and regular gas together
+	// fall one short of the state charge.
+	ctxt.stateGas = 120 * 1530 / 2
+	ctxt.gas = 9000 + 120*1530/2 - 1
 	ctxt.stack.push(new(uint256.Int).SetBytes20(beneficiary[:]))
 
 	_, err := opSelfdestruct(&ctxt)
@@ -1773,7 +1773,7 @@ func TestGenericCreate_AmsterdamAbortsWithoutChargeAtMaxDepthOrExhaustedNonce(t 
 		depth int
 		nonce uint64
 	}{
-		"max depth":       {depth: maxCallDepth},
+		"max depth":       {depth: 1024},
 		"exhausted nonce": {nonce: math.MaxUint64},
 	}
 	for name, test := range tests {
@@ -1831,7 +1831,7 @@ func TestGenericCreate_AmsterdamChargesAccountCreationOnlyForAnEmptyDestination(
 				ctxt.params.Revision = tosca.R16_Amsterdam
 				ctxt.params.Recipient = recipient
 				ctxt.gas = 1_000_000
-				ctxt.stateGas = AccountCreationStateCostAmsterdam
+				ctxt.stateGas = 120 * 1530
 				// top of stack first: value, offset, size, and salt for CREATE2
 				zero, saltWord := *uint256.NewInt(0), *new(uint256.Int).SetBytes32(salt[:])
 				ctxt.stack = fillStack(zero, zero, zero, saltWord)
@@ -1840,7 +1840,7 @@ func TestGenericCreate_AmsterdamChargesAccountCreationOnlyForAnEmptyDestination(
 
 				want := tosca.Gas(0)
 				if test.charged {
-					want = AccountCreationStateCostAmsterdam
+					want = 120 * 1530
 				}
 				require.Equal(t, want, ctxt.chargedStateGas)
 			})
@@ -1857,8 +1857,8 @@ func TestGenericCreate_AmsterdamFailsIfTheAccountCreationIsUnpaid(t *testing.T) 
 	ctxt.context = runContext
 	ctxt.params.Revision = tosca.R16_Amsterdam
 	// Reservoir and regular gas together fall one short of the charge.
-	ctxt.stateGas = AccountCreationStateCostAmsterdam / 2
-	ctxt.gas = AccountCreationStateCostAmsterdam - ctxt.stateGas - 1
+	ctxt.stateGas = 120 * 1530 / 2
+	ctxt.gas = 120*1530 - ctxt.stateGas - 1
 	zero := *uint256.NewInt(0)
 	ctxt.stack = fillStack(zero, zero, zero)
 
@@ -1868,7 +1868,7 @@ func TestGenericCreate_AmsterdamFailsIfTheAccountCreationIsUnpaid(t *testing.T) 
 func TestGenericCreate_AmsterdamRefundsTheAccountCreationIfTheCreationFails(t *testing.T) {
 	const (
 		gas  = tosca.Gas(1_000_000)
-		cost = AccountCreationStateCostAmsterdam
+		cost = tosca.Gas(120 * 1530)
 	)
 	reservoirs := map[string]tosca.Gas{
 		"reservoir covers the charge": cost,
@@ -2073,11 +2073,10 @@ func TestInstructions_ExtCodeSizeAndCopy_ChargeACodeReadSinceAmsterdam(t *testin
 func TestInstructions_ExtCodeCopy_ReadsNoCodeIfTheCopyIsUnpaid(t *testing.T) {
 	// EIP-7928 leaves an account out of the block access list if a charge due
 	// before reading it cannot be paid.
-	const warm = WarmStorageReadCostEIP2929
 	tests := map[tosca.Revision]tosca.Gas{
-		tosca.R15_Osaka: warm,
+		tosca.R15_Osaka: 100,
 		// Reading the code costs a warm access on top.
-		tosca.R16_Amsterdam: warm + warm,
+		tosca.R16_Amsterdam: 100 + 100,
 	}
 
 	for revision, access := range tests {
@@ -2620,7 +2619,7 @@ func TestGenericCall_ChargesForTransferringValue(t *testing.T) {
 		"to an existing account since amsterdam": {amsterdam, call, 1, warm + transferAmsterdam},
 		// Without a reservoir, the state gas is borrowed from regular gas.
 		"to a new account since amsterdam": {
-			amsterdam, call, 0, warm + transferAmsterdam + AccountCreationStateCostAmsterdam,
+			amsterdam, call, 0, warm + transferAmsterdam + 120*1530,
 		},
 		"callcode to a new account since amsterdam": {amsterdam, callCode, 0, warm + transferAmsterdam},
 	}
@@ -2678,8 +2677,9 @@ func TestGenericCall_ReadsNoAccountIfTheValueTransferIsUnpaid(t *testing.T) {
 	// EIP-7928 leaves an account out of the block access list if a charge due
 	// before reading it cannot be paid.
 	tests := map[tosca.Revision]tosca.Gas{
-		tosca.R15_Osaka:     CallValueTransferGas,
-		tosca.R16_Amsterdam: AccountWriteCostEIP8038 + CallStipend,
+		tosca.R15_Osaka: 9000,
+		// 9000 for the account write, 2300 for the stipend
+		tosca.R16_Amsterdam: 9000 + 2300,
 	}
 
 	for revision, transfer := range tests {
@@ -2690,7 +2690,8 @@ func TestGenericCall_ReadsNoAccountIfTheValueTransferIsUnpaid(t *testing.T) {
 			ctxt := getEmptyContext()
 			ctxt.context = runContext
 			ctxt.params.Revision = revision
-			ctxt.gas = WarmStorageReadCostEIP2929 + transfer - 1
+			targetWarmAccessCost := tosca.Gas(100)
+			ctxt.gas = targetWarmAccessCost + transfer - 1
 			// top of stack first: gas, address, value, inOffset, inSize, retOffset, retSize
 			zero := *uint256.NewInt(0)
 			ctxt.stack = fillStack(
@@ -2707,8 +2708,9 @@ func TestGenericCall_ReadsAPaidForDelegatedTargetSinceAmsterdam(t *testing.T) {
 	caller, account, target := tosca.Address{1}, tosca.Address{2}, tosca.Address{3}
 	delegation := append(tosca.Code{0xef, 0x01, 0x00}, target[:]...)
 	// Both the account and the delegated target are warm.
-	const accesses = 2 * WarmStorageReadCostEIP2929
-	paid := accesses + AccountWriteCostEIP8038 + CallStipend
+	const accesses = tosca.Gas(2 * 100)
+	// 9000 for the account write, 2300 for the stipend
+	paid := accesses + 9000 + 2300
 	tests := map[string]struct {
 		revision tosca.Revision
 		gas      tosca.Gas
@@ -2718,7 +2720,7 @@ func TestGenericCall_ReadsAPaidForDelegatedTargetSinceAmsterdam(t *testing.T) {
 		"access paid":     {tosca.R16_Amsterdam, paid, nil, true},
 		"access not paid": {tosca.R16_Amsterdam, paid - 1, errOutOfGas, false},
 		"access paid before amsterdam": {
-			tosca.R15_Osaka, accesses + CallValueTransferGas, nil, false,
+			tosca.R15_Osaka, accesses + 9000, nil, false,
 		},
 	}
 
@@ -2757,9 +2759,10 @@ func TestGenericCall_AccountCreationIsRefundedIfTheCallFails(t *testing.T) {
 	caller, target := tosca.Address{1}, tosca.Address{2}
 	const (
 		gas  = tosca.Gas(1_000_000)
-		cost = AccountCreationStateCostAmsterdam
-		// The callee hands back the stipend unused.
-		paid = WarmStorageReadCostEIP2929 + AccountWriteCostEIP8038
+		cost = tosca.Gas(120 * 1530)
+		// 100 for the warm access, 9000 for the account write. The callee
+		// hands back the stipend unused.
+		paid = 100 + 9000
 	)
 	outcomes := map[string]struct {
 		balance  tosca.Value

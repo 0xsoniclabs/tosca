@@ -737,7 +737,7 @@ func selfDestructNewAccountCost(
 	}
 	if revision >= tosca.R16_Amsterdam {
 		// Unlike for a CALL, no value transfer cost covers the write.
-		return AccountWriteCostEIP8038, AccountCreationStateCostAmsterdam
+		return AccountWriteCostEIP8038, AccountCreationStateCostEIP8037
 	}
 	// cost of creating an account defined in eip-150 (see https://eips.ethereum.org/EIPS/eip-150)
 	return CreateBySelfdestructGas, 0
@@ -916,7 +916,7 @@ func genericCreate(c *context, kind tosca.CallKind) error {
 			return nil
 		}
 		if isEmpty(c.context, newContractAddress(kind, c.params.Recipient, nonce, salt, input)) {
-			accountCreationCost = AccountCreationStateCostAmsterdam
+			accountCreationCost = AccountCreationStateCostEIP8037
 		}
 	}
 	if err := c.useStateGas(accountCreationCost); err != nil {
