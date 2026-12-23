@@ -831,8 +831,8 @@ func TestSlotNum_IsNotAvailableBeforeAmsterdam(t *testing.T) {
 }
 
 func TestCreateShanghaiInitCodeSize(t *testing.T) {
-	maxInitCodeSize := uint64(2 * maxCodeSize)
-	maxInitCodeSizeAmsterdam := uint64(2 * maxCodeSizeAmsterdam)
+	maxInitCodeSize := uint64(49152)
+	maxInitCodeSizeAmsterdam := uint64(2 * maxCodeSizeEIP7954)
 	tests := map[string]struct {
 		revision       tosca.Revision
 		init_code_size uint64
@@ -1180,15 +1180,15 @@ func TestGetAccountAndStorageAccessCost_RespondWithProperGasPrice(t *testing.T) 
 		status     tosca.AccessStatus
 		wantedCost tosca.Gas
 	}{
-		"warm account": {account, berlin, warm, WarmStorageReadCostEIP2929},
-		"cold account": {account, berlin, cold, ColdAccountAccessCostEIP2929},
-		"warm storage": {storage, berlin, warm, WarmStorageReadCostEIP2929},
-		"cold storage": {storage, berlin, cold, ColdSloadCostEIP2929},
+		"warm account": {account, berlin, warm, 100},
+		"cold account": {account, berlin, cold, 2600},
+		"warm storage": {storage, berlin, warm, 100},
+		"cold storage": {storage, berlin, cold, 2100},
 
 		"warm account since amsterdam": {account, amsterdam, warm, WarmStorageReadCostEIP2929},
-		"cold account since amsterdam": {account, amsterdam, cold, ColdAccountAccessCostAmsterdam},
+		"cold account since amsterdam": {account, amsterdam, cold, ColdAccountAccessCostEIP8038},
 		"warm storage since amsterdam": {storage, amsterdam, warm, WarmStorageReadCostEIP2929},
-		"cold storage since amsterdam": {storage, amsterdam, cold, ColdStorageAccessCostAmsterdam},
+		"cold storage since amsterdam": {storage, amsterdam, cold, ColdStorageAccessCostEIP8038},
 	}
 
 	for name, test := range tests {
@@ -1327,7 +1327,7 @@ func TestSelfDestruct_NewAccountCost(t *testing.T) {
 			revision:         tosca.R15_Osaka,
 			beneficiaryEmpty: true,
 			balance:          tosca.Value{1},
-			cost:             CreateBySelfdestructGas,
+			cost:             25_000,
 		},
 		"beneficiary not empty without balance": {
 			revision:         tosca.R15_Osaka,
@@ -1346,7 +1346,7 @@ func TestSelfDestruct_NewAccountCost(t *testing.T) {
 			revision:         tosca.R16_Amsterdam,
 			beneficiaryEmpty: true,
 			balance:          tosca.Value{1},
-			cost:             AccountWriteCostAmsterdam,
+			cost:             AccountWriteCostEIP8038,
 		},
 		"beneficiary not empty with balance since amsterdam": {
 			revision:         tosca.R16_Amsterdam,
@@ -1372,8 +1372,9 @@ func TestSelfDestruct_ExistingAccountToNewBeneficiary(t *testing.T) {
 		revision tosca.Revision
 		cost     tosca.Gas
 	}{
-		"cancun":    {tosca.R13_Cancun, CreateBySelfdestructGas + ColdAccountAccessCostEIP2929},
-		"amsterdam": {tosca.R16_Amsterdam, AccountWriteCostAmsterdam + ColdAccountAccessCostAmsterdam},
+		// 25_000 for new account, 2_600 for beneficiary access
+		"cancun":    {tosca.R13_Cancun, 25_000 + 2_600},
+		"amsterdam": {tosca.R16_Amsterdam, AccountWriteCostEIP8038 + ColdAccountAccessCostEIP8038},
 	}
 
 	for name, test := range tests {
@@ -1543,21 +1544,18 @@ func TestSelfDestruct_ReportsTheMovedBalanceInATransferLogSinceAmsterdam(t *test
 
 func TestComputeCodeSizeCost(t *testing.T) {
 	osaka, amsterdam := tosca.R15_Osaka, tosca.R16_Amsterdam
-	const (
-		limit          = 2 * maxCodeSize
-		amsterdamLimit = 2 * maxCodeSizeAmsterdam
-	)
+	const amsterdamLimit = 2 * maxCodeSizeEIP7954
 	tests := map[string]struct {
 		revision tosca.Revision
 		size     uint64
-		words    tosca.Gas
+		cost     tosca.Gas
 		fails    bool
 	}{
-		"at the limit":                    {osaka, limit, limit / 32, false},
-		"beyond the limit":                {osaka, limit + 1, 0, true},
-		"at the limit of amsterdam":       {amsterdam, amsterdamLimit, amsterdamLimit / 32, false},
+		"at the limit":                    {osaka, 24576 * 2, 3072, false},
+		"beyond the limit":                {osaka, 24576*2 + 1, 0, true},
+		"at the limit of amsterdam":       {amsterdam, amsterdamLimit, amsterdamLimit / 32 * 2, false},
 		"beyond the limit of amsterdam":   {amsterdam, amsterdamLimit + 1, 0, true},
-		"beyond the limit before it grew": {amsterdam, limit + 1, limit/32 + 1, false},
+		"beyond the limit before it grew": {amsterdam, 24576*2 + 1, 3074, false},
 	}
 
 	for name, test := range tests {
@@ -1566,8 +1564,8 @@ func TestComputeCodeSizeCost(t *testing.T) {
 			if want, got := test.fails, err != nil; want != got {
 				t.Fatalf("unexpected error for size %d: %v", test.size, err)
 			}
-			if want := InitCodeWordGas * test.words; cost != want {
-				t.Errorf("unexpected cost, wanted %d, got %d", want, cost)
+			if cost != test.cost {
+				t.Errorf("unexpected cost, wanted %d, got %d", test.cost, cost)
 			}
 		})
 	}
@@ -1735,16 +1733,16 @@ func TestInstructions_EIP2929_dynamicGasCostReportsOutOfGas(t *testing.T) {
 		readsCode := op == vm.EXTCODESIZE || op == vm.EXTCODECOPY
 		switch {
 		case op == vm.SLOAD && amsterdam:
-			return accessCost{warm: warm, cold: ColdStorageAccessCostAmsterdam}
+			return accessCost{warm: warm, cold: ColdStorageAccessCostEIP8038}
 		case op == vm.SLOAD:
-			return accessCost{warm: warm, cold: ColdSloadCostEIP2929}
+			return accessCost{warm: 100, cold: 2100}
 		case readsCode && amsterdam:
 			// Reading the code costs a warm access on top.
-			return accessCost{warm: warm + warm, cold: ColdAccountAccessCostAmsterdam + warm}
+			return accessCost{warm: warm + warm, cold: ColdAccountAccessCostEIP8038 + warm}
 		case amsterdam:
-			return accessCost{warm: warm, cold: ColdAccountAccessCostAmsterdam}
+			return accessCost{warm: warm, cold: ColdAccountAccessCostEIP8038}
 		}
-		return accessCost{warm: warm, cold: ColdAccountAccessCostEIP2929}
+		return accessCost{warm: 100, cold: 2600}
 	}
 
 	tests := map[vm.OpCode]func(*context) error{
@@ -1806,11 +1804,11 @@ func TestInstructions_ExtCodeSizeAndCopy_ChargeACodeReadSinceAmsterdam(t *testin
 		access   tosca.AccessStatus
 		cost     tosca.Gas
 	}{
-		"warm": {osaka, tosca.WarmAccess, warm},
-		"cold": {osaka, tosca.ColdAccess, ColdAccountAccessCostEIP2929},
+		"warm": {osaka, tosca.WarmAccess, 100},
+		"cold": {osaka, tosca.ColdAccess, 2600},
 		// Reading the code costs a warm access on top.
 		"warm since amsterdam": {amsterdam, tosca.WarmAccess, warm + warm},
-		"cold since amsterdam": {amsterdam, tosca.ColdAccess, ColdAccountAccessCostAmsterdam + warm},
+		"cold since amsterdam": {amsterdam, tosca.ColdAccess, ColdAccountAccessCostEIP8038 + warm},
 	}
 	ops := map[vm.OpCode]func(*context) error{
 		vm.EXTCODESIZE: opExtcodesize,
@@ -1886,14 +1884,10 @@ func TestInstructions_EIP2929_SSTOREReportsOutOfGas(t *testing.T) {
 }
 
 func TestInstructions_Sstore_ReportsOutOfGasAtTheBoundaries(t *testing.T) {
-	// EIP-2200 demands more than the sentry to be left. From Berlin on,
-	// SstoreResetGasEIP2200 includes the cold access.
+	// EIP-2200 demands more than 2300 gas to be left. From London on,
+	// StorageAssigned costs 100 and StorageDeleted costs 2900.
 	cancun, amsterdam := tosca.R13_Cancun, tosca.R16_Amsterdam
-	const (
-		sentry                = SstoreSentryGasEIP2200
-		coldDeletion          = SstoreResetGasEIP2200
-		coldDeletionAmsterdam = ColdStorageAccessCostAmsterdam + StorageWriteCostAmsterdam
-	)
+	const coldDeletionAmsterdam = ColdStorageAccessCostEIP8038 + StorageWriteCostEIP8038
 	tests := map[string]struct {
 		revision tosca.Revision
 		access   tosca.AccessStatus
@@ -1902,16 +1896,16 @@ func TestInstructions_Sstore_ReportsOutOfGasAtTheBoundaries(t *testing.T) {
 		err      error
 	}{
 		"at the sentry": {
-			cancun, tosca.WarmAccess, tosca.StorageAssigned, sentry, errOutOfGas,
+			cancun, tosca.WarmAccess, tosca.StorageAssigned, 2300, errOutOfGas,
 		},
 		"just above the sentry": {
-			cancun, tosca.WarmAccess, tosca.StorageAssigned, sentry + 1, nil,
+			cancun, tosca.WarmAccess, tosca.StorageAssigned, 2301, nil,
 		},
 		"one below the access and dynamic cost": {
-			cancun, tosca.ColdAccess, tosca.StorageDeleted, coldDeletion - 1, errOutOfGas,
+			cancun, tosca.ColdAccess, tosca.StorageDeleted, 2100 + 2900 - 1, errOutOfGas,
 		},
 		"exactly the access and dynamic cost": {
-			cancun, tosca.ColdAccess, tosca.StorageDeleted, coldDeletion, nil,
+			cancun, tosca.ColdAccess, tosca.StorageDeleted, 2100 + 2900, nil,
 		},
 		"one below the access and dynamic cost since amsterdam": {
 			amsterdam, tosca.ColdAccess, tosca.StorageDeleted, coldDeletionAmsterdam - 1, errOutOfGas,
@@ -1938,7 +1932,7 @@ func TestInstructions_Sstore_ReportsOutOfGasAtTheBoundaries(t *testing.T) {
 }
 
 func TestInstructions_Sstore_ChargesAccessCostAndGrantsRefund(t *testing.T) {
-	// From Berlin on, SstoreResetGasEIP2200 includes the cold access.
+	// StorageDeleted costs 2900 and refunds 4800 from London on.
 	cancun, amsterdam := tosca.R13_Cancun, tosca.R16_Amsterdam
 	tests := map[string]struct {
 		revision tosca.Revision
@@ -1949,26 +1943,26 @@ func TestInstructions_Sstore_ChargesAccessCostAndGrantsRefund(t *testing.T) {
 		"cold slot": {
 			revision: cancun,
 			access:   tosca.ColdAccess,
-			gas:      SstoreResetGasEIP2200,
-			refund:   SstoreClearsScheduleRefundEIP3529,
+			gas:      2100 + 2900,
+			refund:   4800,
 		},
 		"warm slot": {
 			revision: cancun,
 			access:   tosca.WarmAccess,
-			gas:      SstoreResetGasEIP2200 - ColdSloadCostEIP2929,
-			refund:   SstoreClearsScheduleRefundEIP3529,
+			gas:      2900,
+			refund:   4800,
 		},
 		"cold slot since amsterdam": {
 			revision: amsterdam,
 			access:   tosca.ColdAccess,
-			gas:      ColdStorageAccessCostAmsterdam + StorageWriteCostAmsterdam,
-			refund:   StorageClearRefundAmsterdam,
+			gas:      ColdStorageAccessCostEIP8038 + StorageWriteCostEIP8038,
+			refund:   StorageClearRefundEIP8038,
 		},
 		"warm slot since amsterdam": {
 			revision: amsterdam,
 			access:   tosca.WarmAccess,
-			gas:      WarmStorageReadCostEIP2929 + StorageWriteCostAmsterdam,
-			refund:   StorageClearRefundAmsterdam,
+			gas:      WarmStorageReadCostEIP2929 + StorageWriteCostEIP8038,
+			refund:   StorageClearRefundEIP8038,
 		},
 	}
 
@@ -2303,7 +2297,7 @@ func TestGenericCall_ProperlyReportsErrors(t *testing.T) {
 			expectedError: errOutOfGas,
 		},
 		"not enough gas for access cost": {
-			gas:           WarmStorageReadCostEIP2929 - 1,
+			gas:           99,
 			expectedError: errOutOfGas,
 		},
 	}
@@ -2348,20 +2342,25 @@ func TestGenericCall_ProperlyReportsErrors(t *testing.T) {
 func TestGenericCall_ChargesForTransferringValue(t *testing.T) {
 	caller, target := tosca.Address{1}, tosca.Address{2}
 	osaka, amsterdam := tosca.R15_Osaka, tosca.R16_Amsterdam
+	call, callCode := tosca.Call, tosca.CallCode
 	const (
 		warm              = WarmStorageReadCostEIP2929
-		transferAmsterdam = AccountWriteCostAmsterdam + CallStipend
+		transferAmsterdam = AccountWriteCostEIP8038 + CallStipend
 	)
 	tests := map[string]struct {
 		revision    tosca.Revision
+		kind        tosca.CallKind
 		targetNonce uint64
 		cost        tosca.Gas
 	}{
-		"to an existing account": {osaka, 1, warm + CallValueTransferGas},
-		"to a new account":       {osaka, 0, warm + CallValueTransferGas + CallNewAccountGas},
+		"to an existing account": {osaka, call, 1, 100 + 9000},
+		"to a new account":       {osaka, call, 0, 100 + 9000 + 25000},
+		// CALLCODE runs in the caller's account, so it never creates one.
+		"callcode to a new account": {osaka, callCode, 0, 100 + 9000},
 
-		"to an existing account since amsterdam": {amsterdam, 1, warm + transferAmsterdam},
-		"to a new account since amsterdam":       {amsterdam, 0, warm + transferAmsterdam},
+		"to an existing account since amsterdam":    {amsterdam, call, 1, warm + transferAmsterdam},
+		"to a new account since amsterdam":          {amsterdam, call, 0, warm + transferAmsterdam},
+		"callcode to a new account since amsterdam": {amsterdam, callCode, 0, warm + transferAmsterdam},
 	}
 
 	for name, test := range tests {
@@ -2376,9 +2375,13 @@ func TestGenericCall_ChargesForTransferringValue(t *testing.T) {
 				runContext.EXPECT().GetCodeSize(target).AnyTimes()
 				runContext.EXPECT().GetBalance(caller).Return(tosca.Value{31: 1}).AnyTimes()
 				if gas == test.cost {
-					runContext.EXPECT().Call(tosca.Call, tosca.CallParameters{
+					recipient := target
+					if test.kind == tosca.CallCode {
+						recipient = caller
+					}
+					runContext.EXPECT().Call(test.kind, tosca.CallParameters{
 						Sender:      caller,
-						Recipient:   target,
+						Recipient:   recipient,
 						CodeAddress: target,
 						Value:       tosca.Value{31: 1},
 						Gas:         CallStipend,
@@ -2396,7 +2399,7 @@ func TestGenericCall_ChargesForTransferringValue(t *testing.T) {
 					zero, zero, zero, zero,
 				)
 
-				err := genericCall(&ctxt, tosca.Call)
+				err := genericCall(&ctxt, test.kind)
 
 				if gas < test.cost {
 					require.ErrorIs(err, errOutOfGas)
@@ -2642,13 +2645,13 @@ func TestGenericCall_DelegationDesignationIsBilledOnlyInPrague(t *testing.T) {
 			revision:         tosca.R14_Prague,
 			toAddressCode:    delegationCode,
 			access:           tosca.WarmAccess,
-			gasForDelegation: WarmStorageReadCostEIP2929,
+			gasForDelegation: 100,
 		},
 		"prague, delegation cold": {
 			revision:         tosca.R14_Prague,
 			toAddressCode:    delegationCode,
 			access:           tosca.ColdAccess,
-			gasForDelegation: ColdAccountAccessCostEIP2929,
+			gasForDelegation: 2600,
 		},
 		"amsterdam, delegation warm": {
 			revision:         tosca.R16_Amsterdam,
@@ -2660,7 +2663,7 @@ func TestGenericCall_DelegationDesignationIsBilledOnlyInPrague(t *testing.T) {
 			revision:         tosca.R16_Amsterdam,
 			toAddressCode:    delegationCode,
 			access:           tosca.ColdAccess,
-			gasForDelegation: ColdAccountAccessCostAmsterdam,
+			gasForDelegation: ColdAccountAccessCostEIP8038,
 		},
 	}
 
@@ -2681,7 +2684,8 @@ func TestGenericCall_DelegationDesignationIsBilledOnlyInPrague(t *testing.T) {
 				ctxt.params.Revision = test.revision
 				ctxt.stack = fillStack(zero, zero, zero, zero, zero, zero, zero)
 				spareGas := tosca.Gas(100)
-				ctxt.gas = spareGas + WarmStorageReadCostEIP2929 + test.gasForDelegation
+				toAddressWarmAccessCost := tosca.Gas(100)
+				ctxt.gas = spareGas + toAddressWarmAccessCost + test.gasForDelegation
 
 				err := genericCall(&ctxt, kind)
 				if err != nil {

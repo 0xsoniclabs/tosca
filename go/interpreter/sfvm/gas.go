@@ -35,13 +35,12 @@ const (
 	SstoreSentryGasEIP2200     tosca.Gas = 2300  // Minimum gas left for an SSTORE, not consumed
 	WarmStorageReadCostEIP2929 tosca.Gas = 100   // Cost of reading warm storage after EIP 2929
 
-	// EIP-8038
-	ColdAccountAccessCostAmsterdam tosca.Gas = 3000
-	ColdStorageAccessCostAmsterdam tosca.Gas = 2100
-	AccountWriteCostAmsterdam      tosca.Gas = 9000
-	StorageWriteCostAmsterdam      tosca.Gas = 10000
-	StorageClearRefundAmsterdam    tosca.Gas = 11616
-	CreateAccessCostAmsterdam      tosca.Gas = 12000
+	ColdAccountAccessCostEIP8038 tosca.Gas = 3000
+	ColdStorageAccessCostEIP8038 tosca.Gas = 2100
+	AccountWriteCostEIP8038      tosca.Gas = 9000
+	StorageWriteCostEIP8038      tosca.Gas = 10000
+	StorageClearRefundEIP8038    tosca.Gas = 11616
+	CreateAccessCostEIP8038      tosca.Gas = 12000
 
 	UNKNOWN_GAS_PRICE = 999999
 )
@@ -51,7 +50,7 @@ func getAccountAccessCost(revision tosca.Revision, accessStatus tosca.AccessStat
 		return WarmStorageReadCostEIP2929
 	}
 	if revision >= tosca.R16_Amsterdam {
-		return ColdAccountAccessCostAmsterdam
+		return ColdAccountAccessCostEIP8038
 	}
 	return ColdAccountAccessCostEIP2929
 }
@@ -61,7 +60,7 @@ func getStorageAccessCost(revision tosca.Revision, accessStatus tosca.AccessStat
 		return WarmStorageReadCostEIP2929
 	}
 	if revision >= tosca.R16_Amsterdam {
-		return ColdStorageAccessCostAmsterdam
+		return ColdStorageAccessCostEIP8038
 	}
 	return ColdSloadCostEIP2929
 }
@@ -69,7 +68,7 @@ func getStorageAccessCost(revision tosca.Revision, accessStatus tosca.AccessStat
 func getSstoreColdAccessSurcharge(revision tosca.Revision) tosca.Gas {
 	if revision >= tosca.R16_Amsterdam {
 		// getDynamicCostsForSstore already charges a warm access.
-		return ColdStorageAccessCostAmsterdam - WarmStorageReadCostEIP2929
+		return ColdStorageAccessCostEIP8038 - WarmStorageReadCostEIP2929
 	}
 	return ColdSloadCostEIP2929
 }
@@ -84,7 +83,7 @@ func getCodeReadCost(revision tosca.Revision) tosca.Gas {
 // getCallValueTransferCost covers the stipend granted to the callee.
 func getCallValueTransferCost(revision tosca.Revision) tosca.Gas {
 	if revision >= tosca.R16_Amsterdam {
-		return AccountWriteCostAmsterdam + CallStipend
+		return AccountWriteCostEIP8038 + CallStipend
 	}
 	return CallValueTransferGas
 }
@@ -98,13 +97,13 @@ func getCallAccountCreationCost(revision tosca.Revision) tosca.Gas {
 }
 
 const (
-	maxCodeSize          = 24576
-	maxCodeSizeAmsterdam = 65536
+	maxCodeSize        = 24576
+	maxCodeSizeEIP7954 = 65536
 )
 
 func getMaxInitCodeSize(revision tosca.Revision) uint64 {
 	if revision >= tosca.R16_Amsterdam {
-		return 2 * maxCodeSizeAmsterdam
+		return 2 * maxCodeSizeEIP7954
 	}
 	return 2 * maxCodeSize
 }
@@ -175,9 +174,9 @@ func getAmsterdamGasPriceInternal(op vm.OpCode) tosca.Gas {
 	// Changed static gas prices with EIP-8038
 	switch op {
 	case vm.CREATE:
-		gp = CreateAccessCostAmsterdam
+		gp = CreateAccessCostEIP8038
 	case vm.CREATE2:
-		gp = CreateAccessCostAmsterdam
+		gp = CreateAccessCostEIP8038
 	}
 	return gp
 }
@@ -368,7 +367,7 @@ func getDynamicCostsForSstore(
 		case tosca.StorageAdded,
 			tosca.StorageModified,
 			tosca.StorageDeleted:
-			return WarmStorageReadCostEIP2929 + StorageWriteCostAmsterdam
+			return WarmStorageReadCostEIP2929 + StorageWriteCostEIP8038
 		default:
 			return WarmStorageReadCostEIP2929
 		}
@@ -400,14 +399,14 @@ func getRefundForSstore(
 		switch storageStatus {
 		case tosca.StorageDeleted,
 			tosca.StorageModifiedDeleted:
-			return StorageClearRefundAmsterdam
+			return StorageClearRefundEIP8038
 		case tosca.StorageDeletedAdded:
-			return -StorageClearRefundAmsterdam
+			return -StorageClearRefundEIP8038
 		case tosca.StorageDeletedRestored:
-			return StorageWriteCostAmsterdam - StorageClearRefundAmsterdam
+			return StorageWriteCostEIP8038 - StorageClearRefundEIP8038
 		case tosca.StorageAddedDeleted,
 			tosca.StorageModifiedRestored:
-			return StorageWriteCostAmsterdam
+			return StorageWriteCostEIP8038
 		default:
 			return 0
 		}

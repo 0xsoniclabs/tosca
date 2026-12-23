@@ -724,7 +724,7 @@ func selfDestructNewAccountCost(
 	}
 	if revision >= tosca.R16_Amsterdam {
 		// Unlike for a CALL, no value transfer cost covers the write.
-		return AccountWriteCostAmsterdam
+		return AccountWriteCostEIP8038
 	}
 	// cost of creating an account defined in eip-150 (see https://eips.ethereum.org/EIPS/eip-150)
 	return CreateBySelfdestructGas
