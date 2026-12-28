@@ -128,6 +128,84 @@ func TestCtAdapter_FillsReturnDataOnResultingState(t *testing.T) {
 	}
 }
 
+func TestCtAdapter_CarriesTheStateGasDimension(t *testing.T) {
+	// The CT keeps the reservoir signed, a negative value being the gas
+	// borrowed for state gas charges.
+	const charge = tosca.Gas(64 * 1530)
+	tests := map[string]struct {
+		reservoir     tosca.Gas
+		current       uint64
+		value         uint64
+		wantReservoir tosca.Gas
+		wantCharged   tosca.Gas
+		wantGasUsed   tosca.Gas
+	}{
+		// 100 for the warm access, 10_000 for writing the slot
+		"reservoir covers the charge": {
+			reservoir:     charge + 100,
+			value:         1,
+			wantReservoir: 100,
+			wantCharged:   2 * charge,
+			wantGasUsed:   100 + 10_000,
+		},
+		"reservoir covers part of the charge": {
+			reservoir:     charge / 2,
+			value:         1,
+			wantReservoir: -charge / 2,
+			wantCharged:   2 * charge,
+			wantGasUsed:   100 + 10_000 + charge/2,
+		},
+		"gas borrowed before": {
+			reservoir:     -100,
+			value:         1,
+			wantReservoir: -100 - charge,
+			wantCharged:   2 * charge,
+			wantGasUsed:   100 + 10_000 + charge,
+		},
+		"refund repays gas borrowed before": {
+			reservoir:     -300,
+			current:       1,
+			value:         0,
+			wantReservoir: charge - 300,
+			wantCharged:   0,
+			wantGasUsed:   100 - 300,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			const gas = 1_000_000
+			key := cc.NewU256(0)
+			s := st.NewState(st.NewCode([]byte{byte(vm.SSTORE)}))
+			s.Revision = tosca.R16_Amsterdam
+			s.Gas = gas
+			s.StateGas = test.reservoir
+			s.StateGasCharged = charge
+			s.Stack = st.NewStack(cc.NewU256(test.value), key)
+			defer s.Stack.Release()
+			s.Storage = st.NewStorageBuilder().
+				SetOriginal(key, cc.NewU256(0)).
+				SetCurrent(key, cc.NewU256(test.current)).
+				SetWarm(key, true).
+				Build()
+			c := NewConformanceTestingTarget()
+			s2, err := c.StepN(s, 1)
+			if err != nil {
+				t.Fatalf("unexpected conversion error: %v", err)
+			}
+			if want, got := gas-test.wantGasUsed, s2.Gas; want != got {
+				t.Errorf("unexpected gas, wanted %d, got %d", want, got)
+			}
+			if want, got := test.wantReservoir, s2.StateGas; want != got {
+				t.Errorf("unexpected reservoir, wanted %d, got %d", want, got)
+			}
+			if want, got := test.wantCharged, s2.StateGasCharged; want != got {
+				t.Errorf("unexpected state gas charged, wanted %d, got %d", want, got)
+			}
+		})
+	}
+}
+
 ////////////////////////////////////////////////////////////
 // ct -> sfvm
 
